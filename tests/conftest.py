@@ -170,15 +170,18 @@ def mock_websocket():
 @pytest.fixture
 def mock_charge_point():
     """Create a mock charge point."""
+    # Only the methods the real charge point classes actually expose. The
+    # previous version stubbed call_boot_notification() and friends, which do
+    # not exist in the ocpp library and hid a crash in start().
     cp = Mock()
-    cp.call_remote_start_transaction = AsyncMock()
-    cp.call_remote_stop_transaction = AsyncMock()
-    cp.call_boot_notification = AsyncMock()
-    cp.call_heartbeat = AsyncMock()
-    cp.call_status_notification = AsyncMock()
-    cp.call_meter_values = AsyncMock()
-    cp.call_start_transaction = AsyncMock()
-    cp.call_stop_transaction = AsyncMock()
+    cp.call = AsyncMock(return_value=Mock())
+    cp.route_message = AsyncMock()
+    cp.start = AsyncMock()
+    cp.serve_as_csms = AsyncMock()
+    cp.send_remote_start_transaction = AsyncMock(return_value=True)
+    cp.send_remote_stop_transaction = AsyncMock(return_value=True)
+    cp.ocpp_version = "1.6"
+    cp._sessions = {}
     return cp
 
 

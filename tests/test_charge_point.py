@@ -1,17 +1,22 @@
-import asyncio
 from unittest.mock import AsyncMock, Mock, PropertyMock
 
 import pytest
+from ocpp.v16 import call as v16_call
 from ocpp.v16.enums import AuthorizationStatus, RegistrationStatus, RemoteStartStopStatus
+from ocpp.v201 import call as v201_call
 from ocpp.v201.enums import (
     AuthorizationStatusEnumType,
     RegistrationStatusEnumType,
     RequestStartStopStatusEnumType,
 )
 
+from src.ocpp_proxy.charge_point_base import WebSocketDisconnectError
 from src.ocpp_proxy.charge_point_factory import ChargePointFactory, OCPPServiceFactory
 from src.ocpp_proxy.charge_point_v16 import ChargePointV16
 from src.ocpp_proxy.charge_point_v201 import ChargePointV201
+
+CallBootNotification = v16_call.BootNotification
+Call201BootNotification = v201_call.BootNotification
 
 
 class TestChargePoint:
@@ -522,23 +527,22 @@ class TestChargePoint:
     @pytest.mark.unit
     @pytest.mark.asyncio
     async def test_start_method(self, charge_point):
-        """Test the start method."""
-        # Mock the call_boot_notification method
-        charge_point.call_boot_notification = AsyncMock()
+        """As a charge point, start() must send a real BootNotification CALL."""
+        boot_response = Mock()
+        boot_response.status = RegistrationStatus.accepted
+        charge_point.call = AsyncMock(return_value=boot_response)
+        charge_point.serve_as_csms = AsyncMock()
 
-        # Create a task that will be cancelled after a short time
-        start_task = asyncio.create_task(charge_point.start())
+        await charge_point.start()
 
-        # Wait a bit for the boot notification to be sent
-        await asyncio.sleep(0.1)
-
-        # Cancel the task
-        start_task.cancel()
-
-        # Check that boot notification was called
-        charge_point.call_boot_notification.assert_called_once_with(
-            charge_point_model="EVProxy", charge_point_vendor="OCPPProxy"
-        )
+        # Regression: this used to await self.call_boot_notification(), a method
+        # the ocpp library does not provide, so start() raised immediately.
+        charge_point.call.assert_awaited_once()
+        payload = charge_point.call.call_args[0][0]
+        assert isinstance(payload, CallBootNotification)
+        assert payload.charge_point_vendor == "OCPPProxy"
+        assert payload.charge_point_model == "EVProxy"
+        charge_point.serve_as_csms.assert_awaited_once()
 
     @pytest.mark.unit
     def test_transaction_counter_increments(self, charge_point):
@@ -715,16 +719,37 @@ class TestChargePointV201Handlers:
 
     @pytest.mark.unit
     async def test_start_sends_boot_notification(self, cp):
-        cp.call_boot_notification = AsyncMock()
+        """start() is the outbound charge-point role and must send a real CALL."""
+        cp.call = AsyncMock(return_value=Mock())
+        cp.serve_as_csms = AsyncMock()
 
-        task = asyncio.create_task(cp.start())
-        await asyncio.sleep(0.05)
-        task.cancel()
+        await cp.start()
 
-        cp.call_boot_notification.assert_called_once_with(
-            charging_station={"model": "EVProxy", "vendor_name": "OCPPProxy"},
-            reason="PowerUp",
-        )
+        cp.call.assert_awaited_once()
+        payload = cp.call.call_args[0][0]
+        assert isinstance(payload, Call201BootNotification)
+        assert payload.charging_station == {"model": "EVProxy", "vendor_name": "OCPPProxy"}
+        assert payload.reason == "PowerUp"
+        cp.serve_as_csms.assert_awaited_once()
+
+    @pytest.mark.unit
+    async def test_serve_as_csms_routes_inbound_frames(self, cp):
+        """Incoming charger frames must reach route_message."""
+        frames = ['[2,"m1","Heartbeat",{}]', '[2,"m2","BootNotification",{}]']
+
+        async def fake_recv():
+            if not frames:
+                raise WebSocketDisconnectError("closed")
+            return frames.pop(0)
+
+        cp._connection = Mock()
+        cp._connection.recv = fake_recv
+        cp.route_message = AsyncMock()
+
+        await cp.serve_as_csms()
+
+        assert cp.route_message.await_count == 2
+        cp.route_message.assert_awaited_with('[2,"m2","BootNotification",{}]')
 
     @pytest.mark.unit
     async def test_on_transaction_event_started(self, cp):
