@@ -46,7 +46,8 @@ This is an OCPP 1.6 JSON WebSocket proxy server that sits between a single EV ch
 ### Core Components
 
 - **main.py**: Application entry point and aiohttp web server setup
-  - Handles WebSocket connections for charger (`/charger`) and backends (`/backend`)
+  - Handles WebSocket connections for chargers (`/<charge_point_id>` and `/charger`)
+    and backends (`/backend`); charge points are tracked in `app["charge_points"]`
   - Provides REST API endpoints for sessions, status, and control override
   - Serves a simple web interface at `/`
 
@@ -61,7 +62,9 @@ This is an OCPP 1.6 JSON WebSocket proxy server that sits between a single EV ch
   - Implements rate limiting and policy enforcement
 
 - **config.py**: Configuration management for Home Assistant add-on and standalone modes
-  - Loads from `/data/options.yaml` (HA add-on) or custom YAML file
+  - Loads the first existing file from `$ADDON_CONFIG_FILE`, `/data/options.json`
+    (what the HA supervisor writes) then `/data/options.yaml`; warns and uses
+    defaults when none is found
   - Supports provider allowlisting/blocklisting, presence sensors, override controls
 
 - **ha_bridge.py**: Home Assistant API integration
@@ -142,7 +145,11 @@ Each OCPP service entry supports:
 
 ### WebSocket API
 
-**Charger endpoint** (`/charger`): Standard OCPP 1.6 JSON WebSocket protocol
+**Charger endpoints** (`/<charge_point_id>`, `/charger`): OCPP JSON WebSocket
+protocol. Charge points normally append their identity to the base URL, so
+`ws://host:9000/ABCD1234` is the real-world path and must keep working.
+The negotiated `ocpp1.6` / `ocpp2.0.1` subprotocol is the strongest version
+signal, then URL/query hints, then configured defaults.
 
 **Backend endpoint** (`/backend?id=backend_id`): Custom protocol for backend services
 - Receives: `{"action": "RemoteStartTransaction", "connector_id": 1, "id_tag": "user123"}`
@@ -159,7 +166,8 @@ Each OCPP service entry supports:
 - `HA_TOKEN`: Long-lived access token for HA authentication
 - `PORT`: WebSocket server port (default: 9000)
 - `LOG_DB_PATH`: SQLite database file path (default: usage_log.db)
-- `ADDON_CONFIG_FILE`: Config file path (default: /data/options.yaml)
+- `ADDON_CONFIG_FILE`: Optional explicit config path; when unset the loader
+  tries `/data/options.json` then `/data/options.yaml`
 
 ### Use Cases
 
@@ -251,3 +259,19 @@ tests/
 - Automatic cleanup after test completion
 - In-memory databases for fast unit tests
 - Populated test databases with sample data available
+
+## Home Assistant Add-on Layout
+
+The repository is an **HA add-on repository**, not an integration:
+
+- `repository.yaml` at the root marks it as an add-on repository
+- `addons/ocpp-proxy/config.yaml` is the single add-on manifest
+- `addons/ocpp-proxy/run.sh` is the container entrypoint
+
+The add-on uses `image: ghcr.io/openchargehub/ocpp-proxy`, which the root
+`Dockerfile` publishes via `.github/workflows/docker.yml`. Keep the manifest
+`version` and `pyproject.toml` version in step; `hacs.yml` enforces it.
+
+Do not copy `src/` into `addons/ocpp-proxy/`. Add-on schema must use HA's own
+syntax (`bool`, `str?`, `int(1,300)`, `list(a|b)`) - JSON Schema (`type:`
+nodes) makes the store reject the repository.
