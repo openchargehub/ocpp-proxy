@@ -81,7 +81,7 @@ class ChargePointBase(ABC):
             # Revenue calculation placeholder
             revenue = 0.0
             # Determine backend owner
-            backend_id = getattr(self.manager, "_lock_owner", None) if self.manager else ""
+            backend_id = getattr(self.manager, "control_owner", None) if self.manager else ""
             self.event_logger.log_session(backend_id, duration, energy, revenue)
         return info
 

@@ -32,7 +32,12 @@ class BackendManager:
         # Rate-limiting timestamps per backend
         self._last_request_time: dict[str, datetime.datetime] = {}
         # Reference to app for charge point access
-        self._app = None
+        self._app: Any = None
+
+    @property
+    def control_owner(self) -> str | None:
+        """Backend id that currently holds the control lock, if any."""
+        return self._lock_owner
 
     def subscribe(self, backend_id: str, ws: web.WebSocketResponse) -> None:
         """Register a new backend subscriber with its WebSocket connection."""
@@ -46,13 +51,14 @@ class BackendManager:
 
     async def broadcast_event(self, event: Any) -> None:
         """Forward charger event to all subscribers via WebSocket and OCPP services."""
-        # Broadcast to WebSocket subscribers
+        # Broadcast to WebSocket subscribers. Each event already carries its own
+        # "type" discriminator, so it is forwarded unchanged.
         for ws in list(self.subscribers.values()):
-            # best-effort send; ignore failures
+            # best-effort send; a slow or dead backend must not stall the others
             try:
-                await ws.send_json({"type": "event", **event})
+                await ws.send_json(event)
             except Exception as e:
-                _LOGGER.debug(f"Failed to send event to backend: {e}")
+                _LOGGER.debug("Failed to send event to backend: %s", e)
                 continue
 
         # Broadcast to OCPP services
@@ -78,40 +84,48 @@ class BackendManager:
         self._last_request_time[backend_id] = now
         return True
 
+    async def _get_ha_state(self, entity_id: str | None) -> str | None:
+        """Fetch an HA entity state, or None when unset, unavailable or unreadable.
+
+        Returning None keeps callers fail-safe: an unreachable Home Assistant must
+        not block charging.
+        """
+        if not self.ha or not entity_id:
+            return None
+        try:
+            state = await self.ha.get_state(entity_id)
+        except Exception as e:
+            _LOGGER.debug("HA state lookup failed for %s: %s", entity_id, e)
+            return None
+        value = state.get("state")
+        return value if isinstance(value, str) else None
+
     async def _check_safety_rules(self, backend_id: str) -> bool:
         """Check all safety rules and policies."""
         # Global shared-charging toggle
         if not self.config.allow_shared_charging:
             return False
 
-        # HA override boolean (must be ON to allow shared)
-        if self.ha and self.config.override_input_boolean:
-            try:
-                state = await self.ha.get_state(self.config.override_input_boolean)
-                if state.get("state") != "on":
-                    return False
-            except Exception as e:
-                # Fail-safe: allow control if HA is unavailable
-                _LOGGER.debug(f"HA override check failed: {e}")
+        # HA override boolean (must be ON to allow shared charging)
+        override = await self._get_ha_state(self.config.override_input_boolean)
+        if override is not None and override != "on":
+            return False
 
-        # Presence sensor (block if someone is home)
-        if self.ha and self.config.presence_sensor:
-            try:
-                state = await self.ha.get_state(self.config.presence_sensor)
-                if state.get("state") == "home":
-                    return False
-            except Exception as e:
-                # Fail-safe: allow control if HA is unavailable
-                _LOGGER.debug(f"HA presence check failed: {e}")
+        # Presence sensor (block while someone is home)
+        presence = await self._get_ha_state(self.config.presence_sensor)
+        if presence == "home":
+            return False
 
-        # Provider filtering (skip for OCPP services)
-        if not backend_id.startswith("ocpp_service_"):
-            if backend_id in self.config.blocked_providers:
-                return False
-            if self.config.allowed_providers and backend_id not in self.config.allowed_providers:
-                return False
+        return self._provider_is_allowed(backend_id)
 
-        return True
+    def _provider_is_allowed(self, backend_id: str) -> bool:
+        """Apply the provider allow/block lists (OCPP services are exempt)."""
+        if backend_id.startswith("ocpp_service_"):
+            return True
+        if backend_id in self.config.blocked_providers:
+            return False
+        allowed = self.config.allowed_providers
+        return not allowed or backend_id in allowed
 
     def _try_acquire_control(self, backend_id: str) -> bool:
         """Try to acquire control, handling preemption."""
@@ -146,6 +160,13 @@ class BackendManager:
     async def _lock_timeout(self, timeout: int) -> None:
         await asyncio.sleep(timeout)
         self.release_control()
+
+    @property
+    def charge_point(self) -> Any:
+        """The currently connected charge point, if the app is initialised."""
+        if self._app is None:
+            return None
+        return self._app.get("charge_point")
 
     def set_app_reference(self, app: Any) -> None:
         """Set reference to the aiohttp app for charge point access."""

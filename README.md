@@ -41,21 +41,25 @@ The proxy sits between a single EV charger and multiple backend services (energy
 
 ### Home Assistant Add-on (Recommended)
 
-#### Via HACS (Recommended)
-1. Open HACS in your Home Assistant instance
-2. Go to "Integrations" → "..." → "Custom repositories"
-3. Add repository URL: `https://github.com/openchargehub/ocpp-proxy`
-4. Select category: "Add-on"
-5. Click "Add"
-6. Search for "OCPP Proxy" in HACS
-7. Install the add-on
-8. Configure options via the add-on UI
-9. Start the add-on
+This repository is a **Home Assistant add-on repository** (not an integration),
+so it is installed from the Supervisor's add-on store — HACS is not required.
 
-#### Manual Installation
-1. Copy this repository into your Home Assistant add-ons directory
-2. Configure options via the add-on UI
-3. Start the add-on
+1. In Home Assistant, go to **Settings → Devices & Services → Add-ons** (or
+   **Settings → Add-ons → Add-on Store**)
+2. Open **⋮ → Repositories**
+3. Add `https://github.com/openchargehub/ocpp-proxy` and reload
+4. Select **OCPP Proxy** and install it
+5. Open the **Configuration** tab and set your options
+6. Start the add-on
+
+> If you use HACS, you can add this repository there to keep track of updates,
+> but the add-on itself still installs from the add-on store.
+
+**Connecting your charger:** point it at `ws://<homeassistant.local>:9000`.
+Most OCPP charge clients append their charge point identity to that base URL,
+so a charger with id `ABCD1234` connects to `ws://<host>:9000/ABCD1234` and that
+id is used automatically. `ws://<host>:9000/charger` also works if your charger
+lets you set a full path.
 
 ### Standalone (Docker Compose)
 ```yaml
@@ -133,8 +137,14 @@ The proxy automatically detects OCPP versions through:
 ## 🔌 API Endpoints
 
 ### WebSocket Endpoints
-- **`/charger`** - EV charger connection (CSMS role)
-  - Auto-detects OCPP version
+- **`/<charge_point_id>`** - EV charger connection (CSMS role)
+  - This is what chargers use when configured with just the base URL, since
+    they append their charge point identity themselves
+  - Negotiates OCPP via the `ocpp1.6` / `ocpp2.0.1` WebSocket subprotocol,
+    then falls back to URL and query hints
+  - Multiple chargers can connect at the same time
+- **`/charger`** - same handler, for chargers configured with an explicit path
+  - Uses `CP-1` unless an id is given via `?id=` or `?chargePointId=`
   - Supports query parameters: `?version=2.0.1`
 - **`/backend?id=backend_id`** - Backend service connections
   - Custom protocol for control requests and event subscriptions

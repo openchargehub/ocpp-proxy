@@ -326,7 +326,7 @@ class TestConfig:
         try:
             config = Config(config_path)
             # Should raise ValueError when trying to convert invalid string to int
-            with pytest.raises(ValueError):
+            with pytest.raises(ValueError, match=r"invalid literal|could not convert"):
                 _ = config.rate_limit_seconds
         finally:
             os.unlink(config_path)
@@ -372,3 +372,58 @@ class TestConfig:
             assert config.disallowed_providers == ["new_blocked_provider"]
         finally:
             os.unlink(config_path)
+
+
+class TestConfigFileResolution:
+    """Config must find the options file Home Assistant actually writes."""
+
+    @pytest.mark.unit
+    def test_loads_json_options(self, tmp_path):
+        """HA writes /data/options.json, which is valid YAML too."""
+        path = tmp_path / "options.json"
+        path.write_text('{"rate_limit_seconds": 7, "ocpp_version": "2.0.1"}')
+
+        config = Config(str(path))
+
+        assert config.rate_limit_seconds == 7
+        assert config.ocpp_version == "2.0.1"
+
+    @pytest.mark.unit
+    def test_explicit_path_takes_precedence(self, tmp_path):
+        path = tmp_path / "custom.yaml"
+        path.write_text("rate_limit_seconds: 33\n")
+
+        with patch.dict(os.environ, {"ADDON_CONFIG_FILE": str(tmp_path / "other.yaml")}):
+            config = Config(str(path))
+
+        assert config.rate_limit_seconds == 33
+
+    @pytest.mark.unit
+    def test_falls_back_to_addon_config_file_env(self, tmp_path):
+        path = tmp_path / "options.json"
+        path.write_text('{"rate_limit_seconds": 21}')
+
+        with patch.dict(os.environ, {"ADDON_CONFIG_FILE": str(path)}):
+            config = Config()
+
+        assert config.rate_limit_seconds == 21
+
+    @pytest.mark.unit
+    def test_missing_file_warns_and_uses_defaults(self, tmp_path):
+        """Silently defaulting hid misconfiguration from users (issue #4)."""
+        with patch.dict(os.environ, {"ADDON_CONFIG_FILE": str(tmp_path / "nope.yaml")}):
+            with patch("src.ocpp_proxy.config._LOGGER.warning") as mock_warn:
+                config = Config()
+
+        mock_warn.assert_called_once()
+        assert config.allow_shared_charging is False
+        assert config.rate_limit_seconds == 10
+
+    @pytest.mark.unit
+    def test_empty_file_uses_defaults(self, tmp_path):
+        path = tmp_path / "options.yaml"
+        path.write_text("")
+
+        config = Config(str(path))
+
+        assert config.blocked_providers == []

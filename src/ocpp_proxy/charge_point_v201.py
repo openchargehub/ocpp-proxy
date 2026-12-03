@@ -1,13 +1,21 @@
 import asyncio
 import datetime
+import logging
 from typing import Any
 
 from ocpp.routing import on
 from ocpp.v201 import ChargePoint as OCPPChargePoint
-from ocpp.v201 import call, call_result
-from ocpp.v201.enums import AuthorizationStatusEnumType, RegistrationStatusEnumType
+from ocpp.v201 import call, call_result, datatypes
+from ocpp.v201.enums import (
+    AuthorizationStatusEnumType,
+    IdTokenEnumType,
+    RegistrationStatusEnumType,
+    RequestStartStopStatusEnumType,
+)
 
 from .charge_point_base import ChargePointBase
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class ChargePointV201(ChargePointBase, OCPPChargePoint):
@@ -23,9 +31,7 @@ class ChargePointV201(ChargePointBase, OCPPChargePoint):
         ha_bridge: Any = None,
         event_logger: Any = None,
     ) -> None:
-        ChargePointBase.__init__(
-            self, cp_id, connection, manager, ha_bridge, event_logger
-        )
+        ChargePointBase.__init__(self, cp_id, connection, manager, ha_bridge, event_logger)
         OCPPChargePoint.__init__(self, cp_id, connection)
 
     @property
@@ -44,23 +50,34 @@ class ChargePointV201(ChargePointBase, OCPPChargePoint):
         while True:
             await asyncio.sleep(1)
 
-    async def send_remote_start_transaction(
-        self, connector_id: int, id_tag: str
-    ) -> bool:
+    async def send_remote_start_transaction(self, connector_id: int, id_tag: str) -> bool:
         """Send RequestStartTransaction command to charger."""
         try:
-            await self.call(call.RequestStartTransaction(evse_id=connector_id))
-            return True
+            response = await self.call(
+                call.RequestStartTransaction(
+                    id_token=datatypes.IdTokenType(id_token=id_tag, type=IdTokenEnumType.local),
+                    remote_start_id=self._get_next_transaction_id(),
+                    evse_id=connector_id,
+                )
+            )
         except Exception:
+            _LOGGER.exception("Failed to send RequestStartTransaction to charger")
             return False
+        else:
+            return bool(response.status == RequestStartStopStatusEnumType.accepted)
 
     async def send_remote_stop_transaction(self, transaction_id: int) -> bool:
         """Send RequestStopTransaction command to charger."""
         try:
-            await self.call(call.RequestStopTransaction())
-            return True
+            # OCPP 2.0.1 identifies transactions with strings.
+            response = await self.call(
+                call.RequestStopTransaction(transaction_id=str(transaction_id))
+            )
         except Exception:
+            _LOGGER.exception("Failed to send RequestStopTransaction to charger")
             return False
+        else:
+            return bool(response.status == RequestStartStopStatusEnumType.accepted)
 
     @on("BootNotification")  # type: ignore[misc]
     async def on_boot_notification(
@@ -148,16 +165,12 @@ class ChargePointV201(ChargePointBase, OCPPChargePoint):
             evse_id = kwargs.get("evse", {}).get("id", 1)
             id_token = kwargs.get("id_token", {}).get("id_token", "")
             meter_start = (
-                kwargs.get("meter_value", [{}])[0]
-                .get("sampled_value", [{}])[0]
-                .get("value", 0)
+                kwargs.get("meter_value", [{}])[0].get("sampled_value", [{}])[0].get("value", 0)
             )
 
             # Store session start info
             if tx_id is not None:
-                self._store_session(
-                    tx_id, evse_id, id_token, timestamp, int(meter_start)
-                )
+                self._store_session(tx_id, evse_id, id_token, timestamp, int(meter_start))
 
             # Notify subscribers
             await self._broadcast_event(
@@ -179,9 +192,7 @@ class ChargePointV201(ChargePointBase, OCPPChargePoint):
         if event_type == "Ended":
             # Handle transaction stop
             meter_stop = (
-                kwargs.get("meter_value", [{}])[0]
-                .get("sampled_value", [{}])[0]
-                .get("value", 0)
+                kwargs.get("meter_value", [{}])[0].get("sampled_value", [{}])[0].get("value", 0)
             )
 
             # Broadcast stop event
@@ -210,13 +221,10 @@ class ChargePointV201(ChargePointBase, OCPPChargePoint):
                 # Energy in kWh (meter values are Wh)
                 energy = (int(meter_stop) - info.get("start_meter", 0)) / 1000.0
                 # Determine backend owner
-                backend_id = self.manager._lock_owner if self.manager else ""
+                backend_id = self.manager.control_owner if self.manager else ""
                 await self._send_notification(
                     "Charging session ended",
-                    (
-                        f"Provider={backend_id}, kWh={energy:.2f}, "
-                        f"duration={duration:.0f}s"
-                    ),
+                    (f"Provider={backend_id}, kWh={energy:.2f}, duration={duration:.0f}s"),
                 )
 
             # Accept stop request

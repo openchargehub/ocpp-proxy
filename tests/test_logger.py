@@ -1,7 +1,7 @@
 import os
 import sqlite3
 import tempfile
-from datetime import datetime
+from datetime import UTC, datetime
 from unittest.mock import Mock, patch
 
 import pytest
@@ -90,9 +90,10 @@ class TestEventLogger:
         assert len(rows) == 1
         row = rows[0]
 
-        # Check timestamp is recent (within last minute)
+        # Check timestamp is recent (within last minute).
+        # EventLogger writes a timezone-aware UTC timestamp, so compare with an aware now.
         timestamp = datetime.fromisoformat(row[0])
-        now = datetime.utcnow()
+        now = datetime.now(UTC)
         assert (now - timestamp).total_seconds() < 60
 
         assert row[1] == "test_backend"
@@ -403,9 +404,11 @@ class TestEventLogger:
     def test_log_session_timestamp_format(self, mock_datetime, event_logger):
         """Test that timestamp is in correct ISO format."""
         # Mock datetime to return specific time
+        # EventLogger calls datetime.datetime.now(datetime.UTC), so the mocked now
+        # must be returned from now(), not utcnow().
         mock_now = Mock()
         mock_now.isoformat.return_value = "2023-01-01T12:00:00.123456"
-        mock_datetime.datetime.utcnow.return_value = mock_now
+        mock_datetime.datetime.now.return_value = mock_now
 
         event_logger.log_session("test_backend", 3600.0, 25.0, 5.0)
 
