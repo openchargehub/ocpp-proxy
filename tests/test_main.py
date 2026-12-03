@@ -462,7 +462,7 @@ class TestMainApplicationHandlers:
 
         mock_manager = mock_app_components["backend_manager"]
         mock_manager.request_control = AsyncMock(return_value=True)
-        mock_manager._lock_owner = "test_backend"
+        mock_manager.control_owner = "test_backend"
 
         response = await override_handler(mock_request)
 

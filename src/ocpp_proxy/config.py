@@ -1,6 +1,20 @@
+import logging
 import os
+from typing import Any
 
 import yaml
+
+_LOGGER = logging.getLogger(__name__)
+
+# Home Assistant's supervisor writes add-on options as JSON to
+# /data/options.json; /data/options.yaml is only used by standalone setups.
+# YAML is a superset of JSON, so both parse with safe_load.
+CONFIG_CANDIDATES = (
+    "/data/options.json",
+    "/data/options.yaml",
+    # docker-compose mounts ./config into /data, which yields this path
+    "/data/config.yaml",
+)
 
 
 class Config:
@@ -8,15 +22,27 @@ class Config:
     Load configuration from Home Assistant add-on options or standalone YAML file.
     """
 
+    _cfg: dict[str, Any]
+
     def __init__(self, path: str | None = None):
-        # Home Assistant add-on options are stored in /data/options.yaml by default
-        default_path = os.getenv("ADDON_CONFIG_FILE", "/data/options.yaml")
-        config_path = path or default_path
+        default_path = os.getenv("ADDON_CONFIG_FILE")
+        raw: list[str | None] = [path] if path else [default_path, *CONFIG_CANDIDATES]
+        # de-duplicate while preserving priority
+        candidates: list[str] = list(dict.fromkeys(p for p in raw if p))
+        config_path = next((c for c in candidates if os.path.isfile(c)), None)
+        if config_path is None:
+            self._cfg = {}
+            _LOGGER.warning(
+                "No configuration file found (looked in %s); using defaults",
+                ", ".join(c for c in candidates if c),
+            )
+            return
         try:
             with open(config_path) as f:
                 self._cfg = yaml.safe_load(f) or {}
         except FileNotFoundError:
             self._cfg = {}
+        _LOGGER.info("Loaded configuration from %s", config_path)
 
     @property
     def allow_shared_charging(self) -> bool:
@@ -45,7 +71,7 @@ class Config:
     @property
     def disallowed_providers(self) -> list[str]:
         """Return list of provider IDs that are always blocked.
-        
+
         (deprecated: use blocked_providers)
         """
         return self.blocked_providers

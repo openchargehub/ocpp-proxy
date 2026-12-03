@@ -15,30 +15,95 @@ from .ocpp_service_manager import OCPPServiceManager
 
 _LOGGER = logging.getLogger(__name__)
 
+DEFAULT_CP_ID = "CP-1"
+
+
+def _resolve_cp_id(request: web.Request) -> str:
+    """Derive the charge point id from the URL.
+
+    OCPP charge points are normally configured with a base URL and append their
+    charge point identity as the path (for example ws://host:9000/ABCD1234), so
+    the path segment is preferred. Some chargers send the id as a query
+    parameter, and /charger with no id falls back to a single default.
+    """
+    cp_id = request.match_info.get("cp_id") or ""
+    if not cp_id:
+        cp_id = request.query.get("id") or request.query.get("chargePointId") or ""
+    return cp_id or DEFAULT_CP_ID
+
+
+async def _await_socket_close(ws: web.WebSocketResponse) -> None:
+    """Resolve once the peer has closed the WebSocket.
+
+    Draining the message iterator is aiohttp's way of observing disconnects;
+    there is no wait_closed() on WebSocketResponse.
+    """
+    async for _msg in ws:
+        pass
+
 
 async def charger_handler(request: web.Request) -> web.WebSocketResponse:
-    """Handle WebSocket connection from the EV charger (CSMS role)."""
-    ws = web.WebSocketResponse()
+    """Handle WebSocket connection from an EV charger (CSMS role)."""
+    cp_id = _resolve_cp_id(request)
+    config = request.app["config"]
+
+    # Real OCPP clients offer a subprotocol (ocpp1.6 / ocpp2.0.1) and many
+    # abort if the server does not echo one back, so negotiate it here.
+    requested = [
+        token.strip()
+        for token in request.headers.get("Sec-WebSocket-Protocol", "").split(",")
+        if token.strip()
+    ]
+    supported = ChargePointFactory.get_supported_subprotocols()
+    selected = next((p for p in requested if p in supported), None)
+
+    ws = web.WebSocketResponse(protocols=[selected] if selected else ())
     await ws.prepare(request)
 
-    config = request.app["config"]
+    # An explicit subprotocol is a stronger signal than URL auto-detection.
+    version = ChargePointFactory.version_from_subprotocol(selected)
+
     cp = ChargePointFactory.create_charge_point(
-        "CP-1",
+        cp_id,
         ws,
-        version=config.ocpp_version,
+        version=version or config.ocpp_version,
         manager=request.app["backend_manager"],
         ha_bridge=request.app["ha_bridge"],
         event_logger=request.app["event_logger"],
         auto_detect=config.auto_detect_ocpp_version,
     )
-    # store active charge point for proxying control requests
+    # Track every connected charge point, and keep the legacy single-slot key
+    # pointing at the most recent one for existing callers.
+    request.app["charge_points"][cp_id] = cp
     request.app["charge_point"] = cp
-    _LOGGER.info(f"Charger connected using OCPP {cp.ocpp_version}")
+    _LOGGER.info("Charger %s connected using OCPP %s", cp_id, cp.ocpp_version)
     try:
-        await cp.start()
+        # cp.start() runs for the life of the charge point and does not observe
+        # the socket itself, so race it against the connection closing.
+        # Without this the handler task and its registry entry would outlive
+        # every charger disconnect.
+        start_task = asyncio.ensure_future(cp.start())
+        closed_task = asyncio.ensure_future(_await_socket_close(ws))
+        try:
+            await asyncio.wait({start_task, closed_task}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in (start_task, closed_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(start_task, closed_task, return_exceptions=True)
+
+        # Surface a genuine charge point failure, ignoring cancellation.
+        if not start_task.cancelled():
+            error = start_task.exception()
+            if error:
+                _LOGGER.error("Charger %s failed: %s", cp_id, error)
     except Exception:
-        _LOGGER.exception("Charger handler error")
+        _LOGGER.exception("Charger handler error for %s", cp_id)
     finally:
+        if request.app["charge_points"].get(cp_id) is cp:
+            del request.app["charge_points"][cp_id]
+        if request.app.get("charge_point") is cp:
+            del request.app["charge_point"]
         await ws.close(code=WSCloseCode.GOING_AWAY)
     return ws
 
@@ -73,7 +138,7 @@ async def override_handler(request: web.Request) -> web.Response:
     manager = request.app["backend_manager"]
     manager.release_control()
     ok = await manager.request_control(backend_id)
-    return web.json_response({"success": ok, "owner": manager._lock_owner})
+    return web.json_response({"success": ok, "owner": manager.control_owner})
 
 
 async def status_handler(request: web.Request) -> web.Response:
@@ -111,6 +176,10 @@ async def welcome_handler(_request: web.Request) -> web.Response:
       </div>
       <ul class="list-group list-group-flush">
         <li class="list-group-item"><a href="/charger">/charger</a> (WebSocket for charger)</li>
+        <li class="list-group-item">
+          <a href="/&lt;charge&nbsp;point&nbsp;id&gt;">/&lt;charge point id&gt;</a>
+          (WebSocket for chargers that append their id to the base URL)
+        </li>
         <li class="list-group-item">
           <a href="/backend?id=your_backend_id">/backend?id=your_backend_id</a>
           (WebSocket for backend)
@@ -187,6 +256,7 @@ async def init_app() -> web.Application:
 
     app = web.Application()
     app["config"] = config
+    app["charge_points"] = {}
     app["backend_manager"] = BackendManager(config, ha, ocpp_service_manager)
     app["ha_bridge"] = ha
     app["event_logger"] = EventLogger(db_path=os.getenv("LOG_DB_PATH", "usage_log.db"))
@@ -207,6 +277,10 @@ async def init_app() -> web.Application:
             web.get("/sessions.csv", sessions_csv),
             web.get("/status", status_handler),
             web.post("/override", override_handler),
+            # OCPP charge points append their identity to the base URL, so any
+            # remaining single-segment path is a charge point id. Registered
+            # last so the static routes above keep precedence.
+            web.get("/{cp_id:[A-Za-z0-9][A-Za-z0-9._:-]*}", charger_handler),
         ]
     )
     return app

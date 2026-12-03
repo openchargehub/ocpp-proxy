@@ -1,32 +1,34 @@
 # Multi-stage build supporting both standalone and Home Assistant add-on
-ARG BUILD_FROM=ghcr.io/hassio-addons/base-python:14.1.0
+ARG BUILD_FROM=ghcr.io/hassio-addons/base-python:14.0.1
 FROM ${BUILD_FROM}
 
 # Set shell for add-on compatibility
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-# Install Poetry
-RUN pip3 install poetry
+# Poetry is pinned to the 2.x line that wrote poetry.lock (lock version 2.1);
+# 1.8.x only warns that it may misread that file.
+RUN pip3 install --break-system-packages "poetry>=2.0,<3.0"
 
 # Copy dependency files
 WORKDIR /app
-COPY pyproject.toml poetry.lock* ./
+COPY pyproject.toml poetry.lock ./
 
-# Install Python dependencies
-RUN \
-    apk add --no-cache --virtual .build-dependencies \
-        gcc \
-        musl-dev \
-        python3-dev \
+# Install Python dependencies.
+# Poetry 2.x needs a C compiler to build backports.zstd (no Alpine wheel), and
+# `--upgrade musl` is required or musl-dev conflicts with the frozen musl pin in
+# the base image. The toolchain is removed afterwards to keep the image slim.
+RUN apk add --no-cache --upgrade musl musl-dev gcc python3-dev \
     && poetry config virtualenvs.create false \
-    && poetry install --only=main --no-dev \
-    && apk del .build-dependencies
+    && poetry install --only main --no-root \
+    && apk del musl-dev gcc python3-dev \
+    && rm -rf /var/cache/apk/*
 
 # Copy application source
 COPY src/ /app/src/
 
-# Copy Home Assistant add-on run script (if exists)
-COPY .hacs/run.sh /run.sh 2>/dev/null || echo "#!/bin/bash\nexec python3 -m src.ocpp_proxy.main" > /run.sh
+# Home Assistant runs the add-on through this script; standalone use gets the
+# same entrypoint so both paths behave identically.
+COPY addons/ocpp-proxy/run.sh /run.sh
 RUN chmod a+x /run.sh
 
 # Expose WebSocket port

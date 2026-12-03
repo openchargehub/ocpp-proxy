@@ -1,4 +1,5 @@
 import datetime
+import os
 import sqlite3
 from typing import Any
 
@@ -10,6 +11,11 @@ class EventLogger:
 
     def __init__(self, db_path: str = "usage_log.db"):
         self.db_path = db_path
+        # /data only exists inside the HA add-on container; for plain Docker or
+        # a custom LOG_DB_PATH the parent directory has to be created first,
+        # otherwise sqlite3 raises an opaque "unable to open database file".
+        parent = os.path.dirname(os.path.abspath(self.db_path))
+        os.makedirs(parent, exist_ok=True)
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         cursor.execute(
