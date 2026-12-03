@@ -1,4 +1,3 @@
-import asyncio
 import datetime
 import logging
 from typing import Any
@@ -39,14 +38,19 @@ class ChargePointV16(ChargePointBase, OCPPChargePoint):
         return "1.6"
 
     async def start(self) -> None:
-        """Initiate the BootNotification sequence and handle incoming messages."""
-        # Send BootNotification to charger (as charge point)
-        await self.call_boot_notification(
-            charge_point_model="EVProxy", charge_point_vendor="OCPPProxy"
+        """Act as a charge point towards an external CSMS.
+
+        Used for outbound OCPP service connections. Sends BootNotification and
+        then keeps routing incoming frames, so remote control requests from the
+        service are actually handled instead of sitting unread in the socket.
+        """
+        await self.call(
+            call.BootNotification(
+                charge_point_vendor="OCPPProxy",
+                charge_point_model="EVProxy",
+            )
         )
-        # Keep the listener alive
-        while True:
-            await asyncio.sleep(1)
+        await self.serve_as_csms()
 
     async def send_remote_start_transaction(self, connector_id: int, id_tag: str) -> bool:
         """Send RemoteStartTransaction command to charger."""
