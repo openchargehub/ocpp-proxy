@@ -9,6 +9,9 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # `secrets` is not available in step-level `if`, so surface the token here.
+    env:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
     strategy:
       matrix:
         python-version: ["3.11", "3.12"]
@@ -50,7 +53,7 @@ jobs:
       # No CODECOV_TOKEN secret is configured on this repository, and
       # fail_ci_if_error: true turned every run red. Upload only when a token
       # exists so telemetry never blocks a merge.
-      if: matrix.python-version == '3.11' && secrets.CODECOV_TOKEN != ''
+      if: matrix.python-version == '3.11' && env.CODECOV_TOKEN != ''
       uses: codecov/codecov-action@v5
       with:
         file: ./coverage.xml
