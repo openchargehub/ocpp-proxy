@@ -1,4 +1,3 @@
-import asyncio
 import datetime
 import logging
 from typing import Any
@@ -40,15 +39,14 @@ class ChargePointV201(ChargePointBase, OCPPChargePoint):
         return "2.0.1"
 
     async def start(self) -> None:
-        """Initiate the BootNotification sequence and handle incoming messages."""
-        # Send BootNotification to charger (as charge point)
-        await self.call_boot_notification(
-            charging_station={"model": "EVProxy", "vendor_name": "OCPPProxy"},
-            reason="PowerUp",
+        """Act as a charge point towards an external CSMS (outbound services)."""
+        await self.call(
+            call.BootNotification(
+                charging_station={"model": "EVProxy", "vendor_name": "OCPPProxy"},
+                reason="PowerUp",
+            )
         )
-        # Keep the listener alive
-        while True:
-            await asyncio.sleep(1)
+        await self.serve_as_csms()
 
     async def send_remote_start_transaction(self, connector_id: int, id_tag: str) -> bool:
         """Send RequestStartTransaction command to charger."""
