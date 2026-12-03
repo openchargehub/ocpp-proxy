@@ -1,0 +1,120 @@
+name: Home Assistant Add-on Validation
+
+# HACS dropped the "addon" category, so hacs/action rejects it with
+# "Category addon is not valid". Home Assistant add-ons are distributed through
+# the Supervisor add-on store, validated here against the documented
+# repository.yaml / addons/<slug>/config.yaml layout instead.
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  schedule:
+    - cron: "0 0 * * *"  # Daily validation
+
+jobs:
+  validate-addon:
+    runs-on: ubuntu-latest
+    name: Validate add-on
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Validate repository.yaml
+      run: |
+        if [ ! -f "repository.yaml" ]; then
+          echo "::error::repository.yaml is missing; Home Assistant cannot recognise this as an add-on repository"
+          exit 1
+        fi
+        python3 -c "
+        import yaml, sys
+        repo = yaml.safe_load(open('repository.yaml'))
+        missing = [k for k in ('name', 'url', 'maintainers') if k not in repo]
+        if missing:
+            sys.exit(f'repository.yaml missing required keys: {missing}')
+        "
+        echo "repository.yaml is valid"
+
+    - name: Validate add-on structure
+      run: |
+        for file in "addons/ocpp-proxy/config.yaml" "addons/ocpp-proxy/run.sh"; do
+          if [ ! -f "$file" ]; then
+            echo "::error::Required file missing: $file"
+            exit 1
+          fi
+        done
+
+        if [ ! -x "addons/ocpp-proxy/run.sh" ]; then
+          echo "::error::addons/ocpp-proxy/run.sh must be executable"
+          exit 1
+        fi
+
+    - name: Validate add-on configuration
+      run: |
+        python3 -c "
+        import sys, yaml
+
+        cfg = yaml.safe_load(open('addons/ocpp-proxy/config.yaml'))
+        errors = []
+
+        for key in ('name', 'version', 'slug', 'description', 'arch'):
+            if key not in cfg:
+                errors.append(f'missing required key: {key}')
+
+        # HA expects its own schema syntax, not JSON Schema. A 'type:' node
+        # is the classic mistake that makes the store reject the repository.
+        schema = cfg.get('schema', {})
+        for field, rule in schema.items():
+            if isinstance(rule, dict) and 'type' in rule:
+                errors.append(
+                    f'schema.{field} uses JSON Schema; HA wants bool/str/int(min,max)'
+                )
+
+        if not cfg.get('image') and not cfg.get('url'):
+            errors.append('prebuilt add-on must set image:')
+
+        if errors:
+            sys.exit('; '.join(errors))
+        print('add-on configuration is valid')
+        "
+
+    - name: Check the add-on image tag exists
+      run: |
+        VERSION=$(python3 -c "import yaml; print(yaml.safe_load(open('addons/ocpp-proxy/config.yaml'))['version'])")
+        IMAGE=$(python3 -c "import yaml; print(yaml.safe_load(open('addons/ocpp-proxy/config.yaml'))['image'])")
+        echo "Checking ${IMAGE}:${VERSION}"
+        # The add-on references a published image, so a typo or an unpublished
+        # tag would only surface as an install failure for every user.
+        docker manifest inspect "${IMAGE}:${VERSION}" >/dev/null 2>&1 \
+          || echo "::warning::${IMAGE}:${VERSION} is not published yet (expected on the PR that bumps the version)"
+
+  check-version:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Check version consistency
+      run: |
+        ADDON_VERSION=$(python3 -c "import yaml; print(yaml.safe_load(open('addons/ocpp-proxy/config.yaml'))['version'])")
+        ADDON_IMAGE=$(python3 -c "import yaml; print(yaml.safe_load(open('addons/ocpp-proxy/config.yaml'))['image'])")
+        PYPROJECT_VERSION=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['tool']['poetry']['version'])")
+
+        echo "Add-on version:      $ADDON_VERSION"
+        echo "PyProject version:   $PYPROJECT_VERSION"
+
+        if [ "$ADDON_VERSION" != "$PYPROJECT_VERSION" ]; then
+          echo "::error::Version mismatch between addons/ocpp-proxy/config.yaml ($ADDON_VERSION) and pyproject.toml ($PYPROJECT_VERSION)"
+          exit 1
+        fi
+
+        if [ "$ADDON_IMAGE" != "ghcr.io/${{ github.repository }}" ]; then
+          echo "::error::add-on image should be ghcr.io/${{ github.repository }}, got $ADDON_IMAGE"
+          exit 1
+        fi
+
+        echo "All versions are synchronized"

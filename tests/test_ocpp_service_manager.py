@@ -43,7 +43,7 @@ class TestOCPPServiceManager:
         """Create a mock backend manager."""
         manager = Mock()
         manager.request_control = AsyncMock(return_value=True)
-        manager._app = {"charge_point": Mock()}
+        manager.charge_point = Mock()
         return manager
 
     @pytest.fixture
@@ -219,8 +219,8 @@ class TestOCPPServiceManager:
         # Create mock service
         mock_client = Mock()
         mock_client.connected = True
-        mock_client._connection = Mock()
-        mock_client._connection.close = AsyncMock()
+        mock_client.connection = Mock()
+        mock_client.connection.close = AsyncMock()
 
         mock_task = Mock()
         mock_task.cancel = Mock()
@@ -232,7 +232,7 @@ class TestOCPPServiceManager:
 
         # Should disconnect client
         mock_task.cancel.assert_called_once()
-        mock_client._connection.close.assert_called_once()
+        mock_client.connection.close.assert_called_once()
 
         # Should remove from collections
         assert "test_service" not in service_manager.services
@@ -253,7 +253,7 @@ class TestOCPPServiceManager:
         mock_cp = Mock()
         mock_cp.send_remote_start_transaction = AsyncMock(return_value=True)
 
-        service_manager.backend_manager._app = {"charge_point": mock_cp}
+        service_manager.backend_manager.charge_point = mock_cp
 
         result = await service_manager.request_control_from_service(
             "test_service", "RemoteStartTransaction", {"connector_id": 1, "id_tag": "RFID123"}
@@ -303,7 +303,7 @@ class TestOCPPServiceManager:
         mock_cp = Mock()
         mock_cp.send_remote_stop_transaction = AsyncMock(return_value=True)
 
-        service_manager.backend_manager._app = {"charge_point": mock_cp}
+        service_manager.backend_manager.charge_point = mock_cp
 
         result = await service_manager.request_control_from_service(
             "test_service", "RemoteStopTransaction", {"transaction_id": 123}
@@ -322,7 +322,7 @@ class TestOCPPServiceManager:
         mock_cp = Mock()
         mock_cp.send_remote_start_transaction = AsyncMock(side_effect=Exception("Call failed"))
 
-        service_manager.backend_manager._app = {"charge_point": mock_cp}
+        service_manager.backend_manager.charge_point = mock_cp
 
         result = await service_manager.request_control_from_service(
             "test_service", "RemoteStartTransaction", {"connector_id": 1, "id_tag": "RFID123"}
