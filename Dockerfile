@@ -5,22 +5,23 @@ FROM ${BUILD_FROM}
 # Set shell for add-on compatibility
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-# Pinned deliberately. The original unpinned install tracked Poetry 2.x, which
-# depends on backports.zstd; that package has no Alpine wheel, so the install
-# tried to compile it and failed in CI. 1.8.5 resolves entirely from wheels and
-# is what the --only flags below are written against.
-RUN pip3 install --break-system-packages "poetry==1.8.5"
+# Poetry is pinned to the 2.x line that wrote poetry.lock (lock version 2.1);
+# 1.8.x only warns that it may misread that file.
+RUN pip3 install --break-system-packages "poetry>=2.0,<3.0"
 
 # Copy dependency files
 WORKDIR /app
-COPY pyproject.toml poetry.lock* ./
+COPY pyproject.toml poetry.lock ./
 
 # Install Python dependencies.
-# No build toolchain is installed on purpose: the runtime deps all ship
-# musllinux wheels, and adding musl-dev here conflicts with the frozen
-# musl pin in the base image (musl-dev-1.2.5-r4 vs musl=1.2.5-r0).
-RUN poetry config virtualenvs.create false \
-    && poetry install --only main --no-root
+# Poetry 2.x needs a C compiler to build backports.zstd (no Alpine wheel), and
+# `--upgrade musl` is required or musl-dev conflicts with the frozen musl pin in
+# the base image. The toolchain is removed afterwards to keep the image slim.
+RUN apk add --no-cache --upgrade musl musl-dev gcc python3-dev \
+    && poetry config virtualenvs.create false \
+    && poetry install --only main --no-root \
+    && apk del musl-dev gcc python3-dev \
+    && rm -rf /var/cache/apk/*
 
 # Copy application source
 COPY src/ /app/src/

@@ -50,7 +50,11 @@ jobs:
       uses: docker/build-push-action@v5
       with:
         context: .
-        platforms: linux/amd64,linux/arm64,linux/arm/v7
+        # linux/arm/v7 is intentionally absent: ocpp depends on jsonschema ->
+        # rpds-py, which is Rust and publishes no musllinux armv7 wheel, so the
+        # build falls back to compiling it under QEMU and fails. The add-on
+        # manifest must stay in step with this list.
+        platforms: linux/amd64,linux/arm64
         push: ${{ github.event_name != 'pull_request' }}
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}

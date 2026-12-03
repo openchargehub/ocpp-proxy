@@ -3,11 +3,11 @@ version: 0.2.0
 slug: ocpp-proxy
 description: OCPP 1.6 / 2.0.1 proxy for secure EV charger sharing
 url: https://github.com/openchargehub/ocpp-proxy
+# Must match the platforms published by .github/workflows/docker.yml;
+# listing an arch with no image makes installation fail on those devices.
 arch:
   - amd64
   - aarch64
-  - armhf
-  - armv7
 startup: services
 boot: auto
 init: false
