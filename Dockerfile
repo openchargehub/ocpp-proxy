@@ -5,9 +5,11 @@ FROM ${BUILD_FROM}
 # Set shell for add-on compatibility
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-# Poetry 2.x dropped --no-dev in favour of --only, so the version is pinned to
-# whatever the install commands below assume.
-RUN pip3 install --break-system-packages "poetry>=2.0,<3.0"
+# Pinned deliberately. The original unpinned install tracked Poetry 2.x, which
+# depends on backports.zstd; that package has no Alpine wheel, so the install
+# tried to compile it and failed in CI. 1.8.5 resolves entirely from wheels and
+# is what the --only flags below are written against.
+RUN pip3 install --break-system-packages "poetry==1.8.5"
 
 # Copy dependency files
 WORKDIR /app

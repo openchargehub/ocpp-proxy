@@ -1,5 +1,10 @@
 name: Home Assistant Add-on Validation
 
+# HACS dropped the "addon" category, so hacs/action rejects it with
+# "Category addon is not valid". Home Assistant add-ons are distributed through
+# the Supervisor add-on store, validated here against the documented
+# repository.yaml / addons/<slug>/config.yaml layout instead.
+
 on:
   push:
     branches: [ main ]
@@ -9,19 +14,6 @@ on:
     - cron: "0 0 * * *"  # Daily validation
 
 jobs:
-  validate:
-    runs-on: ubuntu-latest
-    name: Validate HACS repository type
-    steps:
-    - name: Checkout
-      uses: actions/checkout@v4
-
-    - name: HACS Validation
-      uses: hacs/action@main
-      with:
-        category: "addon"
-        ignore: "brands"
-
   validate-addon:
     runs-on: ubuntu-latest
     name: Validate add-on
