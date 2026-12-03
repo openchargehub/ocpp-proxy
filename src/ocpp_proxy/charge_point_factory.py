@@ -1,6 +1,7 @@
+import itertools
 import logging
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, ClassVar
 
 from .charge_point_base import ChargePointBase
 from .charge_point_v16 import ChargePointV16
@@ -63,19 +64,19 @@ class ChargePointFactory:
 
     # Ordered (needle, version) patterns per detection source. First match wins,
     # so more specific needles must come before broader ones.
-    _SUBPROTOCOL_PATTERNS: tuple[tuple[str, str], ...] = (
+    _SUBPROTOCOL_PATTERNS: ClassVar[tuple[tuple[str, str], ...]] = (
         ("ocpp1.6", "1.6"),
         ("ocpp2.0.1", "2.0.1"),
         ("ocpp2.0", "2.0.1"),
     )
 
-    _GENERIC_PATTERNS: tuple[tuple[str, str], ...] = (
+    _GENERIC_PATTERNS: ClassVar[tuple[tuple[str, str], ...]] = (
         ("1.6", "1.6"),
         ("2.0.1", "2.0.1"),
         ("2.0", "2.0.1"),
     )
 
-    _PATH_PATTERNS: tuple[tuple[str, str], ...] = (
+    _PATH_PATTERNS: ClassVar[tuple[tuple[str, str], ...]] = (
         ("v1.6", "1.6"),
         ("ocpp16", "1.6"),
         ("1.6", "1.6"),
@@ -151,6 +152,27 @@ class ChargePointFactory:
     def get_supported_versions() -> list[str]:
         """Return list of supported OCPP versions."""
         return ["1.6", "2.0.1"]
+
+    # WebSocket subprotocols announced by OCPP charge points, per version.
+    _SUBPROTOCOLS: ClassVar[dict[str, tuple[str, ...]]] = {
+        "1.6": ("ocpp1.6", "ocpp1.6j"),
+        "2.0.1": ("ocpp2.0.1", "ocpp2.0.1j"),
+    }
+
+    @classmethod
+    def get_supported_subprotocols(cls) -> tuple[str, ...]:
+        """Return the WebSocket subprotocols this proxy is willing to speak."""
+        return tuple(itertools.chain.from_iterable(cls._SUBPROTOCOLS.values()))
+
+    @classmethod
+    def version_from_subprotocol(cls, subprotocol: str | None) -> str | None:
+        """Map a negotiated WebSocket subprotocol onto an OCPP version."""
+        if not subprotocol:
+            return None
+        for version, candidates in cls._SUBPROTOCOLS.items():
+            if subprotocol in candidates:
+                return version
+        return None
 
     @staticmethod
     def is_version_supported(version: str) -> bool:

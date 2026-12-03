@@ -1017,3 +1017,28 @@ class TestChargePointVersionDetection:
 
         with pytest.raises(ValueError, match="Unsupported OCPP version for service client"):
             OCPPServiceFactory.create_service_client("SVC-1", conn, "1.5")
+
+
+class TestSubprotocolMapping:
+    """ChargePointFactory must map WebSocket subprotocols to OCPP versions."""
+
+    @pytest.mark.unit
+    def test_supported_subprotocols_cover_both_versions(self):
+        supported = ChargePointFactory.get_supported_subprotocols()
+
+        assert "ocpp1.6" in supported
+        assert "ocpp2.0.1" in supported
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        ("subprotocol", "expected"),
+        [
+            ("ocpp1.6", "1.6"),
+            ("ocpp2.0.1", "2.0.1"),
+            (None, None),
+            ("", None),
+            ("chat", None),
+        ],
+    )
+    def test_version_from_subprotocol(self, subprotocol, expected):
+        assert ChargePointFactory.version_from_subprotocol(subprotocol) == expected
