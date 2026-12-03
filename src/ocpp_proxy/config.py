@@ -12,6 +12,8 @@ _LOGGER = logging.getLogger(__name__)
 CONFIG_CANDIDATES = (
     "/data/options.json",
     "/data/options.yaml",
+    # docker-compose mounts ./config into /data, which yields this path
+    "/data/config.yaml",
 )
 
 
@@ -24,9 +26,9 @@ class Config:
 
     def __init__(self, path: str | None = None):
         default_path = os.getenv("ADDON_CONFIG_FILE")
-        candidates: list[str] = (
-            [path] if path else [p for p in (default_path, *CONFIG_CANDIDATES) if p]
-        )
+        raw: list[str | None] = [path] if path else [default_path, *CONFIG_CANDIDATES]
+        # de-duplicate while preserving priority
+        candidates: list[str] = list(dict.fromkeys(p for p in raw if p))
         config_path = next((c for c in candidates if os.path.isfile(c)), None)
         if config_path is None:
             self._cfg = {}
