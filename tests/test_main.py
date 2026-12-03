@@ -198,7 +198,7 @@ class TestMainApplication(AioHTTPTestCase):
         # We'll mock the WebSocket and ChargePoint
         with patch("src.ocpp_proxy.main.ChargePointFactory.create_charge_point") as mock_cp_factory:
             mock_cp = Mock()
-            mock_cp.start = AsyncMock()
+            mock_cp.serve_as_csms = AsyncMock()
             mock_cp_factory.return_value = mock_cp
 
             # Create a mock WebSocket connection
