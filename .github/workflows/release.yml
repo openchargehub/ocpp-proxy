@@ -1,0 +1,127 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  create-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      upload_url: ${{ steps.create_release.outputs.upload_url }}
+      release_id: ${{ steps.create_release.outputs.id }}
+    
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Generate Release Notes
+      id: release_notes
+      run: |
+        # Extract version from tag
+        VERSION=${GITHUB_REF#refs/tags/v}
+        echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
+        
+        # Generate changelog since last tag
+        LAST_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
+        
+        if [ -n "$LAST_TAG" ]; then
+          echo "CHANGELOG<<EOF" >> $GITHUB_OUTPUT
+          echo "## Changes since $LAST_TAG" >> $GITHUB_OUTPUT
+          echo "" >> $GITHUB_OUTPUT
+          git log --pretty=format:"- %s (%h)" $LAST_TAG..HEAD >> $GITHUB_OUTPUT
+          echo "" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+        else
+          echo "CHANGELOG=Initial release" >> $GITHUB_OUTPUT
+        fi
+
+    - name: Create Release
+      id: create_release
+      uses: actions/create-release@v1
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      with:
+        tag_name: ${{ github.ref }}
+        release_name: OCPP Proxy v${{ steps.release_notes.outputs.VERSION }}
+        body: |
+          # OCPP Proxy v${{ steps.release_notes.outputs.VERSION }}
+          
+          ## Installation via HACS
+          
+          1. Add this repository to HACS as a custom repository
+          2. Search for "OCPP Proxy" in HACS Add-ons
+          3. Install and configure
+          
+          ## Docker Installation
+          
+          ```bash
+          docker pull ghcr.io/openchargehub/ocpp-proxy:v${{ steps.release_notes.outputs.VERSION }}
+          ```
+          
+          ## What's Changed
+          
+          ${{ steps.release_notes.outputs.CHANGELOG }}
+          
+          ## Supported Architectures
+          
+          - `linux/amd64`
+          - `linux/arm64` 
+          - `linux/arm/v7`
+          
+          **Full Changelog**: https://github.com/${{ github.repository }}/compare/${{ steps.release_notes.outputs.LAST_TAG }}...v${{ steps.release_notes.outputs.VERSION }}
+        draft: false
+        prerelease: ${{ contains(github.ref, 'alpha') || contains(github.ref, 'beta') || contains(github.ref, 'rc') }}
+
+  update-hacs-version:
+    runs-on: ubuntu-latest
+    needs: create-release
+    permissions:
+      contents: write
+    
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        token: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Update HACS version
+      run: |
+        VERSION=${GITHUB_REF#refs/tags/v}
+        
+        # Update version in hacs.json
+        sed -i "s/\"version\": \".*\"/\"version\": \"$VERSION\"/" hacs.json
+        
+        # Update the add-on manifest, which drives what HA installs
+        sed -i "s/^version: .*/version: '$VERSION'/" addons/ocpp-proxy/config.yaml
+
+        # Keep the package version in step so the workflow check passes
+        sed -i "0,/^version = .*/s//version = \"$VERSION\"/" pyproject.toml
+        
+        # Update CHANGELOG
+        DATE=$(date +"%Y-%m-%d")
+        sed -i "s/## \[0\.1\.0\] - 2024-01-XX/## [$VERSION] - $DATE/" .hacs/CHANGELOG.md
+
+    - name: Commit version updates
+      run: |
+        git config --local user.email "action@github.com"
+        git config --local user.name "GitHub Action"
+        git add hacs.json .hacs/config.yaml .hacs/CHANGELOG.md
+        git commit -m "chore: update version to ${GITHUB_REF#refs/tags/v}" || exit 0
+        git push
+
+  notify-hacs:
+    runs-on: ubuntu-latest
+    needs: [create-release, update-hacs-version]
+    
+    steps:
+    - name: Notify HACS of new release
+      run: |
+        echo "🎉 New OCPP Proxy release published!"
+        echo "HACS users will be notified of the update automatically."
+        echo "Docker images are available at: ghcr.io/openchargehub/ocpp-proxy:${GITHUB_REF#refs/tags/v}"

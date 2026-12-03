@@ -1,13 +1,20 @@
 import asyncio
 import datetime
+import logging
 from typing import Any
 
 from ocpp.routing import on
 from ocpp.v16 import ChargePoint as OCPPChargePoint
 from ocpp.v16 import call, call_result
-from ocpp.v16.enums import AuthorizationStatus, RegistrationStatus
+from ocpp.v16.enums import (
+    AuthorizationStatus,
+    RegistrationStatus,
+    RemoteStartStopStatus,
+)
 
 from .charge_point_base import ChargePointBase
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class ChargePointV16(ChargePointBase, OCPPChargePoint):
@@ -44,20 +51,24 @@ class ChargePointV16(ChargePointBase, OCPPChargePoint):
     async def send_remote_start_transaction(self, connector_id: int, id_tag: str) -> bool:
         """Send RemoteStartTransaction command to charger."""
         try:
-            await self.call(
-                call.RemoteStartTransactionPayload(connector_id=connector_id, id_tag=id_tag)
+            response = await self.call(
+                call.RemoteStartTransaction(id_tag=id_tag, connector_id=connector_id)
             )
         except Exception:
+            _LOGGER.exception("Failed to send RemoteStartTransaction to charger")
             return False
-        return True
+        else:
+            return bool(response.status == RemoteStartStopStatus.accepted)
 
     async def send_remote_stop_transaction(self, transaction_id: int) -> bool:
         """Send RemoteStopTransaction command to charger."""
         try:
-            await self.call(call.RemoteStopTransactionPayload(transaction_id=transaction_id))
+            response = await self.call(call.RemoteStopTransaction(transaction_id=transaction_id))
         except Exception:
+            _LOGGER.exception("Failed to send RemoteStopTransaction to charger")
             return False
-        return True
+        else:
+            return bool(response.status == RemoteStartStopStatus.accepted)
 
     @on("BootNotification")  # type: ignore[misc]
     async def on_boot_notification(
@@ -181,7 +192,7 @@ class ChargePointV16(ChargePointBase, OCPPChargePoint):
             # Energy in kWh (meter values are Wh)
             energy = (meter_stop - info.get("start_meter", 0)) / 1000.0
             # Determine backend owner
-            backend_id = self.manager._lock_owner if self.manager else ""
+            backend_id = self.manager.control_owner if self.manager else ""
             await self._send_notification(
                 "Charging session ended",
                 f"Provider={backend_id}, kWh={energy:.2f}, duration={duration:.0f}s",

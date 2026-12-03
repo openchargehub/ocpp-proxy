@@ -244,3 +244,5 @@ yarn-error.log*
 # Temporary Home Assistant add-on files
 .addon_backups/
 addon_configs/
+# Local scratch / original project brief
+prompt.md
