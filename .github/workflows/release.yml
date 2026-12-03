@@ -6,17 +6,52 @@ on:
       - 'v*'
 
 jobs:
+  check-version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v5
+
+    - name: Verify the tag matches the add-on manifest
+      run: |
+        VERSION=${GITHUB_REF#refs/tags/v}
+        python3 - "$VERSION" <<'PY'
+        import sys, tomllib, yaml
+
+        tag = sys.argv[1]
+        addon = yaml.safe_load(open("addons/ocpp-proxy/config.yaml"))["version"]
+        pkg = tomllib.load(open("pyproject.toml", "rb"))["tool"]["poetry"]["version"]
+
+        problems = []
+        if addon != tag:
+            problems.append(f"add-on manifest is {addon}, tag is {tag}")
+        if pkg != tag:
+            problems.append(f"pyproject is {pkg}, tag is {tag}")
+
+        if problems:
+            sys.exit(
+                "refusing to release mismatched versions: " + "; ".join(problems)
+                + ". Home Assistant appends the add-on version to image:, so a "
+                "mismatch means the supervisor pulls a tag that was never built. "
+                "Bump the versions in a PR, then tag."
+            )
+        print(f"versions agree on {tag}")
+        PY
+
   create-release:
     runs-on: ubuntu-latest
+    needs: check-version
     permissions:
       contents: write
     outputs:
       upload_url: ${{ steps.create_release.outputs.upload_url }}
       release_id: ${{ steps.create_release.outputs.id }}
-    
+
     steps:
     - name: Checkout
-      uses: actions/checkout@v4
+      uses: actions/checkout@v5
       with:
         fetch-depth: 0
 
@@ -26,19 +61,24 @@ jobs:
         # Extract version from tag
         VERSION=${GITHUB_REF#refs/tags/v}
         echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
-        
+
         # Generate changelog since last tag
         LAST_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
-        
+
         if [ -n "$LAST_TAG" ]; then
           echo "CHANGELOG<<EOF" >> $GITHUB_OUTPUT
           echo "## Changes since $LAST_TAG" >> $GITHUB_OUTPUT
-          echo "" >> $GITHUB_OUTPUT
-          git log --pretty=format:"- %s (%h)" $LAST_TAG..HEAD >> $GITHUB_OUTPUT
+          git log --pretty=format:"- %s" ${LAST_TAG}..HEAD --no-merges >> $GITHUB_OUTPUT
           echo "" >> $GITHUB_OUTPUT
           echo "EOF" >> $GITHUB_OUTPUT
+          echo "LAST_TAG=$LAST_TAG" >> $GITHUB_OUTPUT
         else
-          echo "CHANGELOG=Initial release" >> $GITHUB_OUTPUT
+          echo "CHANGELOG<<EOF" >> $GITHUB_OUTPUT
+          echo "## Initial release" >> $GITHUB_OUTPUT
+          git log --pretty=format:"- %s" HEAD --no-merges | head -30 >> $GITHUB_OUTPUT
+          echo "" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+          echo "LAST_TAG=" >> $GITHUB_OUTPUT
         fi
 
     - name: Create Release
@@ -47,81 +87,65 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       with:
-        tag_name: ${{ github.ref }}
-        release_name: OCPP Proxy v${{ steps.release_notes.outputs.VERSION }}
+        tag_name: ${{ github.ref_name }}
+        release_name: OCPP Proxy ${{ github.ref_name }}
         body: |
-          # OCPP Proxy v${{ steps.release_notes.outputs.VERSION }}
-          
-          ## Installation via HACS
-          
-          1. Add this repository to HACS as a custom repository
-          2. Search for "OCPP Proxy" in HACS Add-ons
-          3. Install and configure
-          
-          ## Docker Installation
-          
+          ## Installation
+
+          ### Home Assistant Add-on
+
+          This is a Home Assistant **add-on repository** (not an integration, and
+          HACS is not required):
+
+          1. Settings → Add-ons → Add-on Store → ⋮ → Repositories
+          2. Add `https://github.com/${{ github.repository }}` and reload
+          3. Install **OCPP Proxy**, configure it, and start it
+
+          ### Docker
+
           ```bash
-          docker pull ghcr.io/openchargehub/ocpp-proxy:v${{ steps.release_notes.outputs.VERSION }}
+          docker pull ghcr.io/${{ github.repository }}:${{ github.ref_name }}
           ```
-          
+
+          ## Connecting a charger
+
+          Point the charger at `ws://<home-assistant-host>:9000` with no path.
+          OCPP charge clients append their own charge point identity, which the
+          proxy uses automatically.
+
           ## What's Changed
-          
+
           ${{ steps.release_notes.outputs.CHANGELOG }}
-          
+
           ## Supported Architectures
-          
+
           - `linux/amd64`
-          - `linux/arm64` 
-          - `linux/arm/v7`
-          
-          **Full Changelog**: https://github.com/${{ github.repository }}/compare/${{ steps.release_notes.outputs.LAST_TAG }}...v${{ steps.release_notes.outputs.VERSION }}
+          - `linux/arm64`
+
+          `armv7`/`armhf` are not published: a Rust transitive dependency of the
+          OCPP library has no musl/armv7 wheel. Use the 64-bit Home Assistant
+          image on Raspberry Pi.
+
+          ${{ steps.release_notes.outputs.LAST_TAG != '' && format('**Full Changelog**: https://github.com/{0}/compare/{1}...{2}', github.repository, steps.release_notes.outputs.LAST_TAG, github.ref_name) || '' }}
         draft: false
         prerelease: ${{ contains(github.ref, 'alpha') || contains(github.ref, 'beta') || contains(github.ref, 'rc') }}
 
-  update-hacs-version:
+  docker-image-check:
     runs-on: ubuntu-latest
     needs: create-release
     permissions:
-      contents: write
-    
+      contents: read
+      packages: read
     steps:
-    - name: Checkout
-      uses: actions/checkout@v4
-      with:
-        token: ${{ secrets.GITHUB_TOKEN }}
+    - name: Wait for the image publish
+      run: |
+        # The docker workflow builds on the same tag push, so the image the
+        # add-on manifest points at should exist before the release is usable.
+        sleep 60
 
-    - name: Update HACS version
+    - name: Verify the tagged image exists
+      continue-on-error: true
       run: |
         VERSION=${GITHUB_REF#refs/tags/v}
-        
-        # Update version in hacs.json
-        sed -i "s/\"version\": \".*\"/\"version\": \"$VERSION\"/" hacs.json
-        
-        # Update the add-on manifest, which drives what HA installs
-        sed -i "s/^version: .*/version: '$VERSION'/" addons/ocpp-proxy/config.yaml
-
-        # Keep the package version in step so the workflow check passes
-        sed -i "0,/^version = .*/s//version = \"$VERSION\"/" pyproject.toml
-        
-        # Update CHANGELOG
-        DATE=$(date +"%Y-%m-%d")
-        sed -i "s/## \[0\.1\.0\] - 2024-01-XX/## [$VERSION] - $DATE/" .hacs/CHANGELOG.md
-
-    - name: Commit version updates
-      run: |
-        git config --local user.email "action@github.com"
-        git config --local user.name "GitHub Action"
-        git add hacs.json .hacs/config.yaml .hacs/CHANGELOG.md
-        git commit -m "chore: update version to ${GITHUB_REF#refs/tags/v}" || exit 0
-        git push
-
-  notify-hacs:
-    runs-on: ubuntu-latest
-    needs: [create-release, update-hacs-version]
-    
-    steps:
-    - name: Notify HACS of new release
-      run: |
-        echo "🎉 New OCPP Proxy release published!"
-        echo "HACS users will be notified of the update automatically."
-        echo "Docker images are available at: ghcr.io/openchargehub/ocpp-proxy:${GITHUB_REF#refs/tags/v}"
+        docker manifest inspect ghcr.io/${{ github.repository }}:${VERSION} >/dev/null \
+          || echo "::warning::ghcr.io/${{ github.repository }}:${VERSION} not found yet; check the Docker Build and Push run for this tag"
