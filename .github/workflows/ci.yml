@@ -47,11 +47,15 @@ jobs:
         make test-coverage
 
     - name: Upload coverage reports to Codecov
-      if: matrix.python-version == '3.11'
+      # No CODECOV_TOKEN secret is configured on this repository, and
+      # fail_ci_if_error: true turned every run red. Upload only when a token
+      # exists so telemetry never blocks a merge.
+      if: matrix.python-version == '3.11' && secrets.CODECOV_TOKEN != ''
       uses: codecov/codecov-action@v5
       with:
         file: ./coverage.xml
-        fail_ci_if_error: true
+        token: ${{ secrets.CODECOV_TOKEN }}
+        fail_ci_if_error: false
 
   lint:
     runs-on: ubuntu-latest
@@ -83,11 +87,16 @@ jobs:
 
   security:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # required to publish SARIF to the Security tab
+      security-events: write
     steps:
     - uses: actions/checkout@v4
 
     - name: Run Trivy vulnerability scanner
-      uses: aquasecurity/trivy-action@master
+      # pinned rather than @master so runs stay reproducible
+      uses: aquasecurity/trivy-action@0.28.0
       with:
         scan-type: 'fs'
         scan-ref: '.'
