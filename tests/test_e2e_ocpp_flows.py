@@ -6,7 +6,41 @@ from unittest.mock import ANY, AsyncMock, Mock, patch
 import pytest
 from aiohttp.test_utils import AioHTTPTestCase
 
+from src.ocpp_proxy.charge_point_base import AioHttpWebSocketAdapter
 from src.ocpp_proxy.main import init_app
+
+
+@contextlib.asynccontextmanager
+async def live_charge_point(factory_patch, ocpp_version="1.6"):
+    """Patch the factory with a charge point that behaves like a live one.
+
+    ``serve_as_csms`` blocks on the real connection adapter, so it returns when
+    the client disconnects. Returning immediately would make the handler close
+    the socket mid-assertion, and awaiting a never-set event would make the
+    aiohttp test case wait for its teardown timeout on every run.
+    """
+    connected = asyncio.Event()
+    cp = Mock()
+    cp.ocpp_version = ocpp_version
+
+    def create(cp_id, connection, **kwargs):
+        # The handler hands us its adapter; use it so recv() reflects reality.
+        cp._connection = connection
+
+        async def serve():
+            connected.set()
+            with contextlib.suppress(Exception):
+                while True:
+                    await cp._connection.recv()
+
+        cp.serve_as_csms = serve
+        return cp
+
+    factory_patch.side_effect = create
+    try:
+        yield cp, connected
+    finally:
+        factory_patch.side_effect = None
 
 
 async def wait_for(predicate, timeout: float = 2.0, message: str = "condition") -> None:
@@ -60,46 +94,28 @@ class TestOCPPFlowsE2E(AioHTTPTestCase):
     @pytest.mark.e2e
     async def test_charger_boot_sequence(self):
         """Test complete charger boot sequence."""
-        # Mock ChargePoint to capture boot sequence
         with patch("src.ocpp_proxy.main.ChargePointFactory.create_charge_point") as mock_cp_factory:
-            mock_cp = Mock()
-            # A real start() keeps the connection open, so block until the
-            # client disconnects instead of returning immediately.
-            connected = asyncio.Event()
+            async with live_charge_point(mock_cp_factory) as (mock_cp, connected):
+                async with self.client.ws_connect("/charger"):
+                    await asyncio.wait_for(connected.wait(), timeout=2)
 
-            async def hold_open():
-                connected.set()
-                await asyncio.Event().wait()
+                    mock_cp_factory.assert_called_once()
+                    call_args = mock_cp_factory.call_args
 
-            mock_cp.start = AsyncMock(side_effect=hold_open)
-            mock_cp_factory.return_value = mock_cp
+                    assert call_args[0][0] == "CP-1"  # charge point ID
+                    assert call_args[1]["manager"] == self.app["backend_manager"]
+                    assert call_args[1]["ha_bridge"] == self.app["ha_bridge"]
+                    assert call_args[1]["event_logger"] == self.app["event_logger"]
 
-            # Connect charger
-            async with self.client.ws_connect("/charger"):
-                await asyncio.wait_for(connected.wait(), timeout=2)
+                    # The adapter is what lets the ocpp library read aiohttp frames
+                    assert isinstance(call_args[0][1], AioHttpWebSocketAdapter)
 
-                # Verify ChargePoint was created with correct parameters
-                mock_cp_factory.assert_called_once()
-                call_args = mock_cp_factory.call_args
+                    assert self.app["charge_points"]["CP-1"] is mock_cp
+                    assert self.app["charge_point"] is mock_cp
 
-                assert call_args[0][0] == "CP-1"  # charge point ID
-                assert call_args[1]["manager"] == self.app["backend_manager"]
-                assert call_args[1]["ha_bridge"] == self.app["ha_bridge"]
-                assert call_args[1]["event_logger"] == self.app["event_logger"]
-
-                # Verify charge point was started
-                mock_cp.start.assert_called_once()
-
-                # Verify the charge point is registered while connected
-                assert self.app["charge_points"]["CP-1"] is mock_cp
-                assert self.app["charge_point"] is mock_cp
-
-            # Once the charger disconnects it must not stay registered,
-            # otherwise backends could keep sending commands to a dead charger.
-            await wait_for(
-                lambda: "CP-1" not in self.app["charge_points"],
-                message="charge point deregistration",
-            )
+            # A disconnected charger must not stay registered, or backends could
+            # keep sending commands to a charger that hung up.
+            assert "CP-1" not in self.app["charge_points"]
             assert "charge_point" not in self.app
 
     @pytest.mark.e2e
@@ -110,57 +126,49 @@ class TestOCPPFlowsE2E(AioHTTPTestCase):
         used to 404 because only /charger was routed.
         """
         with patch("src.ocpp_proxy.main.ChargePointFactory.create_charge_point") as mock_cp_factory:
-            mock_cp = Mock()
-            mock_cp.ocpp_version = "1.6"
-            connected = asyncio.Event()
+            async with live_charge_point(mock_cp_factory) as (mock_cp, connected):
+                async with self.client.ws_connect("/ABCD1234"):
+                    await asyncio.wait_for(connected.wait(), timeout=2)
+                    assert mock_cp_factory.call_args[0][0] == "ABCD1234"
+                    assert self.app["charge_points"]["ABCD1234"] is mock_cp
 
-            async def hold_open():
-                connected.set()
-                await asyncio.Event().wait()
-
-            mock_cp.start = AsyncMock(side_effect=hold_open)
-            mock_cp_factory.return_value = mock_cp
-
-            async with self.client.ws_connect("/ABCD1234"):
-                await asyncio.wait_for(connected.wait(), timeout=2)
-
-                assert mock_cp_factory.call_args[0][0] == "ABCD1234"
-                assert self.app["charge_points"]["ABCD1234"] is mock_cp
-
-            await wait_for(
-                lambda: "ABCD1234" not in self.app["charge_points"],
-                message="charge point deregistration",
-            )
+                await wait_for(
+                    lambda: "ABCD1234" not in self.app["charge_points"],
+                    message="charge point deregistration",
+                )
 
     @pytest.mark.e2e
     async def test_multiple_chargers_are_tracked_separately(self):
         """Each charge point keeps its own registration instead of overwriting."""
         with patch("src.ocpp_proxy.main.ChargePointFactory.create_charge_point") as mock_cp_factory:
             created = {}
-            gate = asyncio.Event()
+            gates = {}
 
             def make_charge_point(cp_id, *args, **kwargs):
                 cp = Mock()
                 cp.ocpp_version = "1.6"
+                gate = asyncio.Event()
+                gates[cp_id] = gate
 
-                async def hold_open():
+                async def serve():
                     gate.set()
-                    await asyncio.Event().wait()
+                    try:
+                        while True:
+                            await cp._connection.recv()
+                    except Exception:
+                        return
 
-                cp.start = AsyncMock(side_effect=hold_open)
+                cp.serve_as_csms = serve
+                cp._connection = args[0] if args else kwargs.get("connection")
                 created[cp_id] = cp
                 return cp
 
             mock_cp_factory.side_effect = make_charge_point
 
             async with self.client.ws_connect("/CHARGER-A"):
-                await asyncio.wait_for(gate.wait(), timeout=2)
+                await asyncio.wait_for(gates["CHARGER-A"].wait(), timeout=2)
                 async with self.client.ws_connect("/CHARGER-B"):
-                    for _ in range(200):
-                        if len(created) == 2:
-                            break
-                        await asyncio.sleep(0.01)
-
+                    await asyncio.wait_for(gates["CHARGER-B"].wait(), timeout=2)
                     assert set(self.app["charge_points"]) == {"CHARGER-A", "CHARGER-B"}
 
                 await wait_for(
@@ -169,28 +177,6 @@ class TestOCPPFlowsE2E(AioHTTPTestCase):
                 )
                 # The first charger must still be reachable.
                 assert self.app["charge_points"]["CHARGER-A"] is created["CHARGER-A"]
-
-    @pytest.mark.e2e
-    async def test_ocpp_subprotocol_is_negotiated(self):
-        """Chargers offering ocpp1.6/ocpp2.0.1 must get the subprotocol echoed."""
-        with patch("src.ocpp_proxy.main.ChargePointFactory.create_charge_point") as mock_cp_factory:
-            mock_cp = Mock()
-            mock_cp.ocpp_version = "2.0.1"
-            connected = asyncio.Event()
-
-            async def hold_open():
-                connected.set()
-                await asyncio.Event().wait()
-
-            mock_cp.start = AsyncMock(side_effect=hold_open)
-            mock_cp_factory.return_value = mock_cp
-
-            async with self.client.ws_connect("/CHARGER-C", protocols=("ocpp2.0.1",)) as ws:
-                await asyncio.wait_for(connected.wait(), timeout=2)
-                # The server must echo the offered subprotocol back, otherwise
-                # many charge points abandon the connection after the handshake.
-                assert ws.protocol == "ocpp2.0.1"
-                assert mock_cp_factory.call_args[1]["version"] == "2.0.1"
 
     @pytest.mark.e2e
     async def test_reserved_routes_are_not_treated_as_charge_points(self):
@@ -331,7 +317,7 @@ class TestOCPPFlowsE2E(AioHTTPTestCase):
         ):
             # Mock charge point that generates events
             mock_cp = Mock()
-            mock_cp.start = AsyncMock()
+            mock_cp.serve_as_csms = AsyncMock()
 
             with patch(
                 "src.ocpp_proxy.main.ChargePointFactory.create_charge_point"

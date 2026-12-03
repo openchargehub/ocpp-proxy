@@ -7,6 +7,7 @@ import os
 from aiohttp import WSCloseCode, web
 
 from .backend_manager import BackendManager
+from .charge_point_base import AioHttpWebSocketAdapter
 from .charge_point_factory import ChargePointFactory
 from .config import Config
 from .ha_bridge import HABridge
@@ -32,16 +33,6 @@ def _resolve_cp_id(request: web.Request) -> str:
     return cp_id or DEFAULT_CP_ID
 
 
-async def _await_socket_close(ws: web.WebSocketResponse) -> None:
-    """Resolve once the peer has closed the WebSocket.
-
-    Draining the message iterator is aiohttp's way of observing disconnects;
-    there is no wait_closed() on WebSocketResponse.
-    """
-    async for _msg in ws:
-        pass
-
-
 async def charger_handler(request: web.Request) -> web.WebSocketResponse:
     """Handle WebSocket connection from an EV charger (CSMS role)."""
     cp_id = _resolve_cp_id(request)
@@ -60,12 +51,17 @@ async def charger_handler(request: web.Request) -> web.WebSocketResponse:
     ws = web.WebSocketResponse(protocols=[selected] if selected else ())
     await ws.prepare(request)
 
+    # The ocpp library reads frames with .recv(); aiohttp yields WSMessage
+    # objects, so the socket has to be adapted or every inbound frame fails
+    # to parse and the charger never gets a BootNotification response.
+    connection = AioHttpWebSocketAdapter(ws)
+
     # An explicit subprotocol is a stronger signal than URL auto-detection.
     version = ChargePointFactory.version_from_subprotocol(selected)
 
     cp = ChargePointFactory.create_charge_point(
         cp_id,
-        ws,
+        connection,
         version=version or config.ocpp_version,
         manager=request.app["backend_manager"],
         ha_bridge=request.app["ha_bridge"],
@@ -78,25 +74,12 @@ async def charger_handler(request: web.Request) -> web.WebSocketResponse:
     request.app["charge_point"] = cp
     _LOGGER.info("Charger %s connected using OCPP %s", cp_id, cp.ocpp_version)
     try:
-        # cp.start() runs for the life of the charge point and does not observe
-        # the socket itself, so race it against the connection closing.
-        # Without this the handler task and its registry entry would outlive
-        # every charger disconnect.
-        start_task = asyncio.ensure_future(cp.start())
-        closed_task = asyncio.ensure_future(_await_socket_close(ws))
-        try:
-            await asyncio.wait({start_task, closed_task}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            for task in (start_task, closed_task):
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(start_task, closed_task, return_exceptions=True)
-
-        # Surface a genuine charge point failure, ignoring cancellation.
-        if not start_task.cancelled():
-            error = start_task.exception()
-            if error:
-                _LOGGER.error("Charger %s failed: %s", cp_id, error)
+        # The proxy is the CSMS here, so it answers the charger's calls rather
+        # than sending a BootNotification of its own. serve_as_csms() reads
+        # frames until the charger hangs up, so it already observes the
+        # disconnect; a second reader on the same aiohttp socket would race it
+        # for messages.
+        await cp.serve_as_csms()
     except Exception:
         _LOGGER.exception("Charger handler error for %s", cp_id)
     finally:
