@@ -25,8 +25,9 @@ RUN \
 # Copy application source
 COPY src/ /app/src/
 
-# Copy Home Assistant add-on run script (if exists)
-COPY .hacs/run.sh /run.sh 2>/dev/null || echo "#!/bin/bash\nexec python3 -m src.ocpp_proxy.main" > /run.sh
+# Home Assistant runs the add-on through this script; standalone use gets the
+# same entrypoint so both paths behave identically.
+COPY addons/ocpp-proxy/run.sh /run.sh
 RUN chmod a+x /run.sh
 
 # Expose WebSocket port

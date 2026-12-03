@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "ocpp-proxy"
-version = "0.1.0"
+version = "0.2.0"
 description = "OCPP 1.6 & 2.0.1 JSON WebSocket proxy for EV charger sharing"
 authors = ["OpenChargeHub"]
 readme = "README.md"

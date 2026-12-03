@@ -1,41 +1,58 @@
 name: OCPP Proxy
-version: '0.1.0'
+version: 0.2.0
 slug: ocpp-proxy
-description: 'Multi-version OCPP proxy for secure EV charger sharing with Home Assistant integration'
+description: OCPP 1.6 / 2.0.1 proxy for secure EV charger sharing
 url: https://github.com/openchargehub/ocpp-proxy
+arch:
+  - amd64
+  - aarch64
+  - armhf
+  - armv7
 startup: services
 boot: auto
 init: false
+
+# The image is published by the Docker workflow from this repository's root
+# Dockerfile, so the add-on build does not need a second copy of the source.
+# Keep this in step with `version` above.
+image: ghcr.io/openchargehub/ocpp-proxy
+
 homeassistant_api: true
 hassio_api: true
 hassio_role: default
-arch:
-  - amd64
-  - armv7
-  - aarch64
-  - armhf
+
 map:
   - addon_config:rw
+
 ports:
   9000/tcp: 9000
 ports_description:
-  9000/tcp: OCPP WebSocket Server
+  9000/tcp: OCPP WebSocket server (point your charger at this port)
+
 webui: http://[HOST]:[PORT:9000]
+
+ingress: true
+ingress_port: 9000
+panel_icon: mdi:ev-station
+
 options:
   allow_shared_charging: true
-  preferred_provider: ''
-  disallowed_providers: []
+  preferred_provider: ""
+  blocked_providers: []
   allowed_providers: []
-  presence_sensor: ''
-  override_input_boolean: ''
+  presence_sensor: ""
+  override_input_boolean: ""
   rate_limit_seconds: 10
-  ocpp_version: '1.6'
+  ocpp_version: "1.6"
   auto_detect_ocpp_version: true
   ocpp_services: []
+
+# Home Assistant uses its own schema syntax here, not JSON Schema:
+# bool / str / int(min,max) / list(a|b), with `?` marking optional fields.
 schema:
   allow_shared_charging: bool
   preferred_provider: str?
-  disallowed_providers:
+  blocked_providers:
     - str
   allowed_providers:
     - str
@@ -53,4 +70,3 @@ schema:
       password: str?
       token: str?
       enabled: bool?
-image: ghcr.io/openchargehub/ocpp-proxy
