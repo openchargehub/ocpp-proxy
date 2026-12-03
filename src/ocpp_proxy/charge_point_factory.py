@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Iterator
 from typing import Any
 
 from .charge_point_base import ChargePointBase
@@ -60,98 +61,89 @@ class ChargePointFactory:
             return ChargePointV201(cp_id, connection, manager, ha_bridge, event_logger)
         raise ValueError(f"Unsupported OCPP version: {version}")
 
-    @staticmethod
-    def _detect_version(connection: Any) -> str | None:
-        """
-        Attempt to detect OCPP version from WebSocket connection.
+    # Ordered (needle, version) patterns per detection source. First match wins,
+    # so more specific needles must come before broader ones.
+    _SUBPROTOCOL_PATTERNS: tuple[tuple[str, str], ...] = (
+        ("ocpp1.6", "1.6"),
+        ("ocpp2.0.1", "2.0.1"),
+        ("ocpp2.0", "2.0.1"),
+    )
 
-        Detection methods:
-        1. WebSocket subprotocol inspection
-        2. Connection headers analysis
-        3. URL path analysis
-        4. Request parameters
+    _GENERIC_PATTERNS: tuple[tuple[str, str], ...] = (
+        ("1.6", "1.6"),
+        ("2.0.1", "2.0.1"),
+        ("2.0", "2.0.1"),
+    )
+
+    _PATH_PATTERNS: tuple[tuple[str, str], ...] = (
+        ("v1.6", "1.6"),
+        ("ocpp16", "1.6"),
+        ("1.6", "1.6"),
+        ("v2.0.1", "2.0.1"),
+        ("ocpp201", "2.0.1"),
+        ("2.0.1", "2.0.1"),
+        ("v2.0", "2.0.1"),
+        ("ocpp20", "2.0.1"),
+    )
+
+    @staticmethod
+    def _match_version(hint: Any, patterns: tuple[tuple[str, str], ...]) -> str | None:
+        """Map a free-form version hint to a supported version, if it matches one."""
+        if not hint:
+            return None
+        lowered = hint.lower()
+        for needle, version in patterns:
+            if needle in lowered:
+                return version
+        return None
+
+    @classmethod
+    def _detection_hints(cls, connection: Any) -> Iterator[tuple[Any, tuple[tuple[str, str], ...]]]:
+        """Yield (hint, patterns) pairs from a connection, in priority order."""
+        yield getattr(connection, "subprotocol", None), cls._SUBPROTOCOL_PATTERNS
+
+        headers = getattr(connection, "headers", None) or {}
+        yield headers.get("Sec-WebSocket-Protocol", ""), cls._GENERIC_PATTERNS
+        yield (
+            headers.get("X-OCPP-Version") or headers.get("OCPP-Version") or "",
+            (cls._GENERIC_PATTERNS),
+        )
+
+        yield getattr(connection, "path", None), cls._PATH_PATTERNS
+
+        query = getattr(connection, "query", None) or {}
+        yield query.get("version") or query.get("ocpp_version") or "", cls._GENERIC_PATTERNS
+
+        request = getattr(connection, "request", None)
+        if request is not None:
+            request_query = getattr(request, "query", None) or {}
+            yield (
+                request_query.get("version") or request_query.get("ocpp_version") or "",
+                cls._GENERIC_PATTERNS,
+            )
+
+    @classmethod
+    def _detect_version(cls, connection: Any) -> str | None:
+        """
+        Attempt to detect the OCPP version from a WebSocket connection.
+
+        Detection methods, in priority order:
+        1. WebSocket subprotocol
+        2. Connection headers (standard and custom)
+        3. URL path
+        4. Query parameters (direct and on the underlying request)
+
+        Returns None when no hint matches; callers decide the fallback.
         """
         try:
-            # Method 1: Check WebSocket subprotocol
-            if hasattr(connection, "subprotocol"):
-                subprotocol = connection.subprotocol
-                if subprotocol:
-                    subprotocol_lower = subprotocol.lower()
-                    if "ocpp1.6" in subprotocol_lower:
-                        _LOGGER.debug("Detected OCPP 1.6 from subprotocol")
-                        return "1.6"
-                    if "ocpp2.0.1" in subprotocol_lower:
-                        _LOGGER.debug("Detected OCPP 2.0.1 from subprotocol")
-                        return "2.0.1"
-                    if "ocpp2.0" in subprotocol_lower:
-                        _LOGGER.debug("Detected OCPP 2.0 from subprotocol, using 2.0.1")
-                        return "2.0.1"
-
-            # Method 2: Check connection headers
-            if hasattr(connection, "headers"):
-                headers = connection.headers
-                if headers:
-                    # Standard WebSocket protocol header
-                    ws_protocol = headers.get("Sec-WebSocket-Protocol", "")
-                    if "1.6" in ws_protocol:
-                        _LOGGER.debug("Detected OCPP 1.6 from Sec-WebSocket-Protocol header")
-                        return "1.6"
-                    if "2.0.1" in ws_protocol or "2.0" in ws_protocol:
-                        _LOGGER.debug("Detected OCPP 2.0.1 from Sec-WebSocket-Protocol header")
-                        return "2.0.1"
-
-                    # Custom version headers
-                    ocpp_version = headers.get("X-OCPP-Version", headers.get("OCPP-Version", ""))
-                    if ocpp_version:
-                        if "1.6" in ocpp_version:
-                            _LOGGER.debug("Detected OCPP 1.6 from custom header")
-                            return "1.6"
-                        if "2.0.1" in ocpp_version or "2.0" in ocpp_version:
-                            _LOGGER.debug("Detected OCPP 2.0.1 from custom header")
-                            return "2.0.1"
-
-            # Method 3: Check URL path for version hints
-            if hasattr(connection, "path"):
-                path = connection.path.lower()
-                if "v1.6" in path or "ocpp16" in path or "1.6" in path:
-                    _LOGGER.debug("Detected OCPP 1.6 from URL path")
-                    return "1.6"
-                if "v2.0.1" in path or "ocpp201" in path or "2.0.1" in path:
-                    _LOGGER.debug("Detected OCPP 2.0.1 from URL path")
-                    return "2.0.1"
-                if "v2.0" in path or "ocpp20" in path:
-                    _LOGGER.debug("Detected OCPP 2.0 from URL path, using 2.0.1")
-                    return "2.0.1"
-
-            # Method 4: Check query parameters
-            if hasattr(connection, "query"):
-                query = connection.query
-                version = query.get("version", query.get("ocpp_version", ""))
+            for hint, patterns in cls._detection_hints(connection):
+                version = cls._match_version(hint, patterns)
                 if version:
-                    if "1.6" in version:
-                        _LOGGER.debug("Detected OCPP 1.6 from query parameters")
-                        return "1.6"
-                    if "2.0.1" in version or "2.0" in version:
-                        _LOGGER.debug("Detected OCPP 2.0.1 from query parameters")
-                        return "2.0.1"
-
-            # Method 5: Check connection attributes (for aiohttp WebSocket)
-            if hasattr(connection, "request"):
-                request = connection.request
-                if hasattr(request, "query"):
-                    version = request.query.get("version", request.query.get("ocpp_version", ""))
-                    if version:
-                        if "1.6" in version:
-                            _LOGGER.debug("Detected OCPP 1.6 from request query")
-                            return "1.6"
-                        if "2.0.1" in version or "2.0" in version:
-                            _LOGGER.debug("Detected OCPP 2.0.1 from request query")
-                            return "2.0.1"
-
+                    _LOGGER.debug("Detected OCPP %s from hint %r", version, hint)
+                    return version
             _LOGGER.debug("No OCPP version indicators found in connection")
-
         except Exception as e:
-            _LOGGER.debug(f"Error during version detection: {e}")
+            _LOGGER.debug("Error during version detection: %s", e)
 
         return None
 

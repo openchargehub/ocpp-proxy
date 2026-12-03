@@ -326,7 +326,7 @@ class TestConfig:
         try:
             config = Config(config_path)
             # Should raise ValueError when trying to convert invalid string to int
-            with pytest.raises(ValueError):
+            with pytest.raises(ValueError, match=r"invalid literal|could not convert"):
                 _ = config.rate_limit_seconds
         finally:
             os.unlink(config_path)

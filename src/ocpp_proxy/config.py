@@ -45,7 +45,7 @@ class Config:
     @property
     def disallowed_providers(self) -> list[str]:
         """Return list of provider IDs that are always blocked.
-        
+
         (deprecated: use blocked_providers)
         """
         return self.blocked_providers

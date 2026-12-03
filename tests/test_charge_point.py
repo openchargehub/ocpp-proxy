@@ -1,11 +1,15 @@
 import asyncio
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, PropertyMock
 
 import pytest
-from ocpp.v16.enums import AuthorizationStatus, RegistrationStatus
-from ocpp.v201.enums import RegistrationStatusEnumType
+from ocpp.v16.enums import AuthorizationStatus, RegistrationStatus, RemoteStartStopStatus
+from ocpp.v201.enums import (
+    AuthorizationStatusEnumType,
+    RegistrationStatusEnumType,
+    RequestStartStopStatusEnumType,
+)
 
-from src.ocpp_proxy.charge_point_factory import ChargePointFactory
+from src.ocpp_proxy.charge_point_factory import ChargePointFactory, OCPPServiceFactory
 from src.ocpp_proxy.charge_point_v16 import ChargePointV16
 from src.ocpp_proxy.charge_point_v201 import ChargePointV201
 
@@ -25,9 +29,9 @@ class TestChargePoint:
     def mock_manager(self):
         """Create a mock backend manager."""
         manager = Mock()
-        manager.broadcast_event = Mock()
+        manager.broadcast_event = AsyncMock()
         manager.release_control = Mock()
-        manager._lock_owner = "test_backend"
+        manager.control_owner = "test_backend"
         return manager
 
     @pytest.fixture
@@ -611,3 +615,405 @@ class TestChargePoint:
         charge_point.event_logger.log_session.assert_called_once()
         log_args = charge_point.event_logger.log_session.call_args[0]
         assert log_args[1] == 1800.0  # duration in seconds
+
+
+class TestChargePointV201Handlers:
+    """Tests for the OCPP 2.0.1 specific handlers and control commands."""
+
+    @pytest.fixture
+    def mock_connection(self):
+        connection = Mock()
+        connection.send = AsyncMock()
+        return connection
+
+    @pytest.fixture
+    def mock_manager(self):
+        manager = Mock()
+        manager.broadcast_event = AsyncMock()
+        manager.release_control = Mock()
+        manager.control_owner = "test_backend"
+        return manager
+
+    @pytest.fixture
+    def mock_ha_bridge(self):
+        ha_bridge = Mock()
+        ha_bridge.send_notification = AsyncMock()
+        return ha_bridge
+
+    @pytest.fixture
+    def mock_event_logger(self):
+        logger = Mock()
+        logger.log_session = Mock()
+        return logger
+
+    @pytest.fixture
+    def cp(self, mock_connection, mock_manager, mock_ha_bridge, mock_event_logger):
+        return ChargePointV201(
+            "CP-1",
+            mock_connection,
+            manager=mock_manager,
+            ha_bridge=mock_ha_bridge,
+            event_logger=mock_event_logger,
+        )
+
+    @staticmethod
+    def _accepted():
+        resp = Mock()
+        resp.status = RequestStartStopStatusEnumType.accepted
+        return resp
+
+    @pytest.mark.unit
+    async def test_remote_start_sends_valid_call(self, cp):
+        """Regression: v2.0.1 start previously always failed on missing required fields."""
+        cp.call = AsyncMock(return_value=self._accepted())
+
+        assert await cp.send_remote_start_transaction(2, "RFID123") is True
+
+        payload = cp.call.call_args[0][0]
+        assert payload.evse_id == 2
+        # RequestStartTransaction carries a typed IdToken, not a bare string.
+        assert payload.id_token.id_token == "RFID123"
+        assert payload.remote_start_id == 1
+
+    @pytest.mark.unit
+    async def test_remote_start_honours_rejected_status(self, cp):
+        resp = Mock()
+        resp.status = RequestStartStopStatusEnumType.rejected
+        cp.call = AsyncMock(return_value=resp)
+
+        assert await cp.send_remote_start_transaction(1, "RFID123") is False
+
+    @pytest.mark.unit
+    async def test_remote_start_returns_false_on_error(self, cp):
+        cp.call = AsyncMock(side_effect=Exception("boom"))
+
+        assert await cp.send_remote_start_transaction(1, "RFID123") is False
+
+    @pytest.mark.unit
+    async def test_remote_stop_sends_valid_call(self, cp):
+        """v2.0.1 transaction ids are strings and were being omitted entirely."""
+        cp.call = AsyncMock(return_value=self._accepted())
+
+        assert await cp.send_remote_stop_transaction(9) is True
+
+        payload = cp.call.call_args[0][0]
+        assert payload.transaction_id == "9"
+
+    @pytest.mark.unit
+    async def test_remote_stop_honours_rejected_status(self, cp):
+        resp = Mock()
+        resp.status = RequestStartStopStatusEnumType.rejected
+        cp.call = AsyncMock(return_value=resp)
+
+        assert await cp.send_remote_stop_transaction(9) is False
+
+    @pytest.mark.unit
+    async def test_remote_stop_returns_false_on_error(self, cp):
+        cp.call = AsyncMock(side_effect=Exception("boom"))
+
+        assert await cp.send_remote_stop_transaction(1) is False
+
+    @pytest.mark.unit
+    async def test_start_sends_boot_notification(self, cp):
+        cp.call_boot_notification = AsyncMock()
+
+        task = asyncio.create_task(cp.start())
+        await asyncio.sleep(0.05)
+        task.cancel()
+
+        cp.call_boot_notification.assert_called_once_with(
+            charging_station={"model": "EVProxy", "vendor_name": "OCPPProxy"},
+            reason="PowerUp",
+        )
+
+    @pytest.mark.unit
+    async def test_on_transaction_event_started(self, cp):
+        """A Started event stores the session and broadcasts it."""
+        result = await cp.on_transaction_event(
+            event_type="Started",
+            timestamp="2023-01-01T12:00:00Z",
+            trigger_reason="Authorized",
+            seq_no=1,
+            transaction_info={"transaction_id": "42"},
+            evse={"id": 2},
+            id_token={"id_token": "RFID123"},
+            meter_value=[{"sampled_value": [{"value": 1000}]}],
+        )
+
+        assert result.id_token_info["status"] == AuthorizationStatusEnumType.accepted
+        # OCPP 2.0.1 transaction ids are strings, so sessions are keyed by the
+        # exact value the charge point reported.
+        assert "42" in cp._sessions
+        assert cp._sessions["42"]["id_tag"] == "RFID123"
+        assert cp._sessions["42"]["start_meter"] == 1000
+        cp.manager.broadcast_event.assert_awaited()
+        event = cp.manager.broadcast_event.call_args[0][0]
+        assert event["type"] == "transaction_started"
+        assert event["transaction_id"] == "42"
+
+    @pytest.mark.unit
+    async def test_on_transaction_event_ended_logs_session(self, cp):
+        """An Ended event finalizes the session and logs energy/duration."""
+        cp._store_session("42", 2, "RFID123", "2023-01-01T12:00:00Z", 1000)
+
+        result = await cp.on_transaction_event(
+            event_type="Ended",
+            timestamp="2023-01-01T13:00:00Z",
+            trigger_reason="DeAuthorized",
+            seq_no=2,
+            transaction_info={"transaction_id": "42"},
+            meter_value=[{"sampled_value": [{"value": 6000}]}],
+        )
+
+        assert result.id_token_info["status"] == AuthorizationStatusEnumType.accepted
+        cp.event_logger.log_session.assert_called_once()
+        args = cp.event_logger.log_session.call_args[0]
+        assert args[1] == 3600.0  # duration seconds
+        assert args[2] == 5.0  # kWh
+        assert args[0] == "test_backend"
+
+    @pytest.mark.unit
+    async def test_on_transaction_event_ended_unknown_transaction(self, cp):
+        result = await cp.on_transaction_event(
+            event_type="Ended",
+            timestamp="2023-01-01T13:00:00Z",
+            trigger_reason="DeAuthorized",
+            seq_no=1,
+            transaction_info={"transaction_id": "999"},
+            meter_value=[{"sampled_value": [{"value": 6000}]}],
+        )
+
+        assert result.id_token_info["status"] == AuthorizationStatusEnumType.accepted
+        cp.event_logger.log_session.assert_not_called()
+
+    @pytest.mark.unit
+    async def test_on_transaction_event_updated_is_acked(self, cp):
+        result = await cp.on_transaction_event(
+            event_type="Updated",
+            timestamp="2023-01-01T12:30:00Z",
+            trigger_reason="MeterValueUpdated",
+            seq_no=3,
+            transaction_info={"transaction_id": "42"},
+        )
+
+        assert result.id_token_info is None
+        cp.manager.broadcast_event.assert_not_called()
+
+    @pytest.mark.unit
+    async def test_on_transaction_event_faulted_revokes_control(self, cp):
+        await cp.on_status_notification(
+            timestamp="2023-01-01T12:00:00Z",
+            connector_status="Faulted",
+            evse_id=1,
+            connector_id=1,
+            error_code="OtherError",
+        )
+
+        cp.manager.release_control.assert_called_once()
+        cp.ha_bridge.send_notification.assert_awaited_once()
+
+    @pytest.mark.unit
+    async def test_on_meter_values_v201(self, cp):
+        meter_value = [{"sampled_value": [{"value": 230.0, "measurand": "Voltage"}]}]
+
+        await cp.on_meter_values(evse_id=1, meter_value=meter_value)
+
+        event = cp.manager.broadcast_event.call_args[0][0]
+        assert event["type"] == "meter"
+        assert event["evse_id"] == 1
+
+    @pytest.mark.unit
+    async def test_on_boot_notification_v201_accepts(self, cp):
+        result = await cp.on_boot_notification(
+            charging_station={"model": "X", "vendor_name": "Y"}, reason="PowerUp"
+        )
+
+        assert result.status == RegistrationStatusEnumType.accepted
+
+
+class TestChargePointV16RemoteCommands:
+    """Tests for OCPP 1.6 remote start/stop command construction."""
+
+    @pytest.fixture
+    def cp(self):
+        connection = Mock()
+        connection.send = AsyncMock()
+        manager = Mock()
+        manager.broadcast_event = AsyncMock()
+        manager.release_control = Mock()
+        return ChargePointV16("CP-1", connection, manager, Mock(), Mock())
+
+    @staticmethod
+    def _accepted():
+        resp = Mock()
+        resp.status = RemoteStartStopStatus.accepted
+        return resp
+
+    @pytest.mark.unit
+    async def test_remote_start_sends_valid_call(self, cp):
+        cp.call = AsyncMock(return_value=self._accepted())
+
+        assert await cp.send_remote_start_transaction(1, "RFID123") is True
+
+        payload = cp.call.call_args[0][0]
+        assert payload.id_tag == "RFID123"
+        assert payload.connector_id == 1
+
+    @pytest.mark.unit
+    async def test_remote_start_honours_rejected_status(self, cp):
+        resp = Mock()
+        resp.status = RemoteStartStopStatus.rejected
+        cp.call = AsyncMock(return_value=resp)
+
+        assert await cp.send_remote_start_transaction(1, "RFID123") is False
+
+    @pytest.mark.unit
+    async def test_remote_stop_sends_valid_call(self, cp):
+        cp.call = AsyncMock(return_value=self._accepted())
+
+        assert await cp.send_remote_stop_transaction(7) is True
+        assert cp.call.call_args[0][0].transaction_id == 7
+
+    @pytest.mark.unit
+    async def test_remote_stop_returns_false_on_error(self, cp):
+        cp.call = AsyncMock(side_effect=Exception("boom"))
+
+        assert await cp.send_remote_stop_transaction(7) is False
+
+
+class TestChargePointVersionDetection:
+    """ChargePointFactory should detect the OCPP version from several hints."""
+
+    @staticmethod
+    def _bare_connection(**overrides):
+        """Connection mock that only exposes the attributes explicitly set."""
+        conn = Mock()
+        conn.subprotocol = None
+        conn.headers = {}
+        conn.path = ""
+        conn.query = {}
+        conn.request = None
+        for key, value in overrides.items():
+            setattr(conn, key, value)
+        return conn
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        ("subprotocol", "expected"),
+        [
+            ("ocpp1.6", "1.6"),
+            ("ocpp2.0.1", "2.0.1"),
+            ("ocpp2.0", "2.0.1"),
+        ],
+    )
+    def test_detect_from_subprotocol(self, subprotocol, expected):
+        conn = self._bare_connection(subprotocol=subprotocol)
+
+        assert ChargePointFactory._detect_version(conn) == expected
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        ("header", "expected"),
+        [
+            ("ocpp1.6", "1.6"),
+            ("ocpp2.0.1", "2.0.1"),
+        ],
+    )
+    def test_detect_from_websocket_protocol_header(self, header, expected):
+        conn = self._bare_connection(headers={"Sec-WebSocket-Protocol": header})
+
+        assert ChargePointFactory._detect_version(conn) == expected
+
+    @pytest.mark.unit
+    def test_detect_from_custom_version_header(self):
+        conn = self._bare_connection(headers={"X-OCPP-Version": "2.0.1"})
+
+        assert ChargePointFactory._detect_version(conn) == "2.0.1"
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        ("path", "expected"),
+        [
+            ("/ocpp/v1.6/CP-1", "1.6"),
+            ("/ocpp/v2.0.1/CP-1", "2.0.1"),
+            ("/ocpp/v2.0/CP-1", "2.0.1"),
+        ],
+    )
+    def test_detect_from_path(self, path, expected):
+        conn = self._bare_connection(path=path)
+
+        assert ChargePointFactory._detect_version(conn) == expected
+
+    @pytest.mark.unit
+    def test_detect_from_query(self):
+        conn = self._bare_connection(query={"version": "1.6"})
+
+        assert ChargePointFactory._detect_version(conn) == "1.6"
+
+    @pytest.mark.unit
+    def test_detect_from_request_query(self):
+        request = Mock()
+        request.query = {"ocpp_version": "2.0.1"}
+        conn = self._bare_connection(request=request)
+
+        assert ChargePointFactory._detect_version(conn) == "2.0.1"
+
+    @pytest.mark.unit
+    def test_no_hints_returns_none(self):
+        conn = self._bare_connection()
+
+        assert ChargePointFactory._detect_version(conn) is None
+
+    @pytest.mark.unit
+    def test_detection_error_is_contained(self):
+        conn = Mock()
+        type(conn).subprotocol = PropertyMock(side_effect=RuntimeError("boom"))
+
+        assert ChargePointFactory._detect_version(conn) is None
+
+    @pytest.mark.unit
+    def test_factory_defaults_to_16_when_undetected(self):
+        conn = self._bare_connection()
+
+        cp = ChargePointFactory.create_charge_point("CP-1", conn, version=None)
+
+        assert isinstance(cp, ChargePointV16)
+        assert cp.ocpp_version == "1.6"
+
+    @pytest.mark.unit
+    def test_factory_uses_detected_version(self):
+        conn = self._bare_connection(subprotocol="ocpp2.0.1")
+
+        cp = ChargePointFactory.create_charge_point("CP-1", conn, version=None)
+
+        assert isinstance(cp, ChargePointV201)
+
+    @pytest.mark.unit
+    def test_factory_respects_disabled_auto_detection(self):
+        conn = self._bare_connection(subprotocol="ocpp2.0.1")
+
+        cp = ChargePointFactory.create_charge_point("CP-1", conn, version="1.6", auto_detect=False)
+
+        assert isinstance(cp, ChargePointV16)
+
+    @pytest.mark.unit
+    def test_service_factory_creates_v16(self):
+        conn = self._bare_connection()
+        client = OCPPServiceFactory.create_service_client("SVC-1", conn, "1.6")
+
+        assert isinstance(client, ChargePointV16)
+        assert client.cp_id == "SVC-1"
+
+    @pytest.mark.unit
+    def test_service_factory_creates_v201(self):
+        conn = self._bare_connection()
+        client = OCPPServiceFactory.create_service_client("SVC-1", conn, "2.0.1")
+
+        assert isinstance(client, ChargePointV201)
+
+    @pytest.mark.unit
+    def test_service_factory_rejects_unsupported(self):
+        conn = self._bare_connection()
+
+        with pytest.raises(ValueError, match="Unsupported OCPP version for service client"):
+            OCPPServiceFactory.create_service_client("SVC-1", conn, "1.5")

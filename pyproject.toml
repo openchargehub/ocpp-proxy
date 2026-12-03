@@ -32,19 +32,6 @@ ocpp-proxy = "ocpp_proxy.main:main"
 requires = ["poetry-core"]
 build-backend = "poetry.core.masonry.api"
 
-[tool.pytest.ini_options]
-asyncio_mode = "auto"
-testpaths = ["tests"]
-python_files = ["test_*.py"]
-python_classes = ["Test*"]
-python_functions = ["test_*"]
-markers = [
-    "unit: Unit tests",
-    "integration: Integration tests",
-    "e2e: End-to-end tests",
-    "slow: Slow running tests"
-]
-
 [tool.coverage.run]
 source = ["src"]
 branch = true
@@ -126,6 +113,10 @@ ignore = [
     "EM101",   # raw-string-in-exception
     "EM102",   # f-string-in-exception
     "TID252",  # relative-imports
+    # This proxy sits on the charger's only WebSocket: an unhandled error drops
+    # the connection and stops charging. Boundary handlers therefore catch
+    # broadly and log, per the project's fail-safe design.
+    "BLE001",  # blind-except
 ]
 
 [tool.ruff.lint.per-file-ignores]
@@ -135,6 +126,7 @@ ignore = [
     "S105",    # hardcoded-password-string
     "S106",    # hardcoded-password-func-arg
     "SLF001",  # private-member-access
+    "SIM117",  # nested-with: stacking patches/readers is clearer than one long header
 ]
 
 [tool.ruff.lint.mccabe]

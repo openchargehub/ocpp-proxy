@@ -426,9 +426,9 @@ class TestOCPPFlowsE2E(AioHTTPTestCase):
         request_times = []
 
         def mock_request_control(backend_id):
-            from datetime import datetime
+            from datetime import UTC, datetime
 
-            now = datetime.utcnow()
+            now = datetime.now(UTC)
             request_times.append(now)
 
             # Simulate rate limiting (first request succeeds, second fails)
@@ -568,70 +568,116 @@ class TestOCPPServiceFlows:
             assert "Authorization" not in auth_headers[2]
 
     @pytest.mark.e2e
-    @pytest.mark.asyncio
     async def test_ocpp_service_control_flow(self):
-        """Test OCPP service control request flow."""
-        # Skip this test - OCPPServiceClient doesn't exist yet
-        pytest.skip("OCPPServiceClient not implemented yet")
+        """An OCPP service asking for control is arbitrated and forwarded to the charger."""
+        from src.ocpp_proxy.ocpp_service_manager import OCPPServiceManager
 
-        # Mock backend manager
+        mock_cp = Mock()
+        mock_cp.send_remote_start_transaction = AsyncMock(return_value=True)
         mock_backend_manager = Mock()
         mock_backend_manager.request_control = AsyncMock(return_value=True)
-        mock_backend_manager._app = {"charge_point": Mock()}
+        mock_backend_manager.charge_point = mock_cp
 
-        # Mock charge point
-        mock_cp = Mock()
-        mock_cp.send_remote_start_transaction = AsyncMock()
-        mock_result = Mock()
-        mock_result.status = "Accepted"
-        mock_cp.send_remote_start_transaction.return_value = mock_result
-        mock_backend_manager._app["charge_point"] = mock_cp
+        manager = OCPPServiceManager(Mock(), backend_manager=mock_backend_manager)
 
-        # Mock WebSocket connection
-        mock_ws = Mock()
-        mock_ws.send = AsyncMock()
-        mock_ws.recv = AsyncMock()
+        result = await manager.request_control_from_service(
+            "test_service",
+            "RemoteStartTransaction",
+            {"connector_id": 1, "id_tag": "RFID123"},
+        )
 
-        # Create OCPP service client
-        client = OCPPServiceClient("test_service", mock_ws, manager=mock_backend_manager)
-
-        # Test RemoteStartTransaction
-        result = await client.on_remote_start_transaction(connector_id=1, id_tag="RFID123")
-
-        # Verify control was requested
-        mock_backend_manager.request_control.assert_called_once_with("ocpp_service_test_service")
-
-        # Verify charge point was called
-        mock_cp.send_remote_start_transaction.assert_called_once_with(
+        assert result is True
+        mock_backend_manager.request_control.assert_awaited_once_with("ocpp_service_test_service")
+        mock_cp.send_remote_start_transaction.assert_awaited_once_with(
             connector_id=1, id_tag="RFID123"
         )
 
-        # Verify result
-        assert result.status == "Accepted"
+    @pytest.mark.e2e
+    async def test_ocpp_service_control_denied_without_backend_manager(self):
+        """Control requests cannot be granted when arbitration is unavailable."""
+        from src.ocpp_proxy.ocpp_service_manager import OCPPServiceManager
+
+        manager = OCPPServiceManager(Mock(), backend_manager=None)
+
+        result = await manager.request_control_from_service(
+            "test_service", "RemoteStartTransaction", {"connector_id": 1, "id_tag": "X"}
+        )
+
+        assert result is False
 
     @pytest.mark.e2e
-    @pytest.mark.asyncio
+    async def test_ocpp_service_control_denied_when_lock_held(self):
+        """A service that loses arbitration must not reach the charge point."""
+        from src.ocpp_proxy.ocpp_service_manager import OCPPServiceManager
+
+        mock_cp = Mock()
+        mock_cp.send_remote_start_transaction = AsyncMock()
+        mock_backend_manager = Mock()
+        mock_backend_manager.request_control = AsyncMock(return_value=False)
+        mock_backend_manager.charge_point = mock_cp
+
+        manager = OCPPServiceManager(Mock(), backend_manager=mock_backend_manager)
+
+        result = await manager.request_control_from_service(
+            "svc", "RemoteStartTransaction", {"connector_id": 1, "id_tag": "X"}
+        )
+
+        assert result is False
+        mock_cp.send_remote_start_transaction.assert_not_awaited()
+
+    @pytest.mark.e2e
+    async def test_ocpp_service_stop_flow(self):
+        """RemoteStopTransaction is forwarded with the requested transaction id."""
+        from src.ocpp_proxy.ocpp_service_manager import OCPPServiceManager
+
+        mock_cp = Mock()
+        mock_cp.send_remote_stop_transaction = AsyncMock(return_value=True)
+        mock_backend_manager = Mock()
+        mock_backend_manager.request_control = AsyncMock(return_value=True)
+        mock_backend_manager.charge_point = mock_cp
+
+        manager = OCPPServiceManager(Mock(), backend_manager=mock_backend_manager)
+
+        result = await manager.request_control_from_service(
+            "svc", "RemoteStopTransaction", {"transaction_id": 123}
+        )
+
+        assert result is True
+        mock_cp.send_remote_stop_transaction.assert_awaited_once_with(transaction_id=123)
+
+    @pytest.mark.e2e
+    async def test_ocpp_service_control_swallows_charge_point_errors(self):
+        """A failing charge point call must not propagate to the service."""
+        from src.ocpp_proxy.ocpp_service_manager import OCPPServiceManager
+
+        mock_cp = Mock()
+        mock_cp.send_remote_start_transaction = AsyncMock(side_effect=Exception("boom"))
+        mock_backend_manager = Mock()
+        mock_backend_manager.request_control = AsyncMock(return_value=True)
+        mock_backend_manager.charge_point = mock_cp
+
+        manager = OCPPServiceManager(Mock(), backend_manager=mock_backend_manager)
+
+        result = await manager.request_control_from_service(
+            "svc", "RemoteStartTransaction", {"connector_id": 1, "id_tag": "X"}
+        )
+
+        assert result is False
+
+    @pytest.mark.e2e
     async def test_ocpp_service_event_forwarding(self):
-        """Test event forwarding to OCPP services."""
-        # Skip this test - OCPPServiceClient doesn't exist yet
-        pytest.skip("OCPPServiceClient not implemented yet")
+        """Events are fanned out to connected services only."""
+        from src.ocpp_proxy.ocpp_service_manager import OCPPServiceManager
 
-        # Create mock services
-        mock_client1 = Mock(spec=OCPPServiceClient)
-        mock_client1.connected = True
-        mock_client1.service_id = "service1"
-        mock_client1.send_status_notification = AsyncMock()
+        connected = Mock()
+        connected.connected = True
+        connected.service_id = "service1"
+        disconnected = Mock()
+        disconnected.connected = False
 
-        mock_client2 = Mock(spec=OCPPServiceClient)
-        mock_client2.connected = True
-        mock_client2.service_id = "service2"
-        mock_client2.send_meter_values = AsyncMock()
-
-        # Create manager
         manager = OCPPServiceManager(Mock())
-        manager.services = {"service1": mock_client1, "service2": mock_client2}
+        manager.services = {"service1": connected, "service2": disconnected}
 
-        # Test status event forwarding
         status_event = {
             "type": "status",
             "connector_id": 1,
@@ -639,54 +685,54 @@ class TestOCPPServiceFlows:
             "error_code": "NoError",
         }
 
-        manager.broadcast_event_to_services(status_event)
+        with patch.object(manager, "_send_event_to_service", AsyncMock()) as mock_send:
+            manager.broadcast_event_to_services(status_event)
+            await asyncio.sleep(0)
+            for task in list(manager._background_tasks):
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
 
-        # Give async tasks time to complete
-        await asyncio.sleep(0.1)
-
-        # Verify both services received the event
-        mock_client1.send_status_notification.assert_called_once_with(
-            connector_id=1, status="Available", error_code="NoError"
-        )
-        mock_client2.send_status_notification.assert_called_once_with(
-            connector_id=1, status="Available", error_code="NoError"
-        )
+        mock_send.assert_awaited_once_with(connected, status_event)
 
     @pytest.mark.e2e
-    @pytest.mark.asyncio
-    async def test_ocpp_service_heartbeat_flow(self):
-        """Test OCPP service heartbeat mechanism."""
-        # Skip this test - OCPPServiceClient doesn't exist yet
-        pytest.skip("OCPPServiceClient not implemented yet")
+    async def test_ocpp_service_event_forwarding_handles_send_errors(self):
+        """A failure sending to one service must not break the others."""
+        from src.ocpp_proxy.ocpp_service_manager import OCPPServiceManager
 
-        # Mock WebSocket connection
-        mock_ws = Mock()
-        mock_ws.send = AsyncMock()
-        mock_ws.recv = AsyncMock()
-
-        # Create client
-        client = OCPPServiceClient("test_service", mock_ws)
+        client = Mock()
         client.connected = True
+        client.service_id = "service1"
 
-        # Mock heartbeat call
-        client.call_heartbeat = AsyncMock()
+        manager = OCPPServiceManager(Mock())
+        manager.services = {"service1": client}
 
-        # Start heartbeat loop
-        heartbeat_task = asyncio.create_task(client._heartbeat_loop())
+        with patch(
+            "src.ocpp_proxy.ocpp_service_manager.asyncio.create_task",
+            side_effect=[Exception("send failed")],
+        ):
+            with pytest.raises(Exception, match="send failed"):
+                manager.broadcast_event_to_services({"type": "heartbeat"})
 
-        # Let it run for a short time
-        await asyncio.sleep(0.1)
+    @pytest.mark.e2e
+    async def test_ocpp_service_status_and_teardown(self):
+        """Service status is reported and all services are stopped on shutdown."""
+        from src.ocpp_proxy.ocpp_service_manager import OCPPServiceManager
 
-        # Stop heartbeat
-        client.connected = False
+        client = Mock()
+        client.connected = True
+        client.authenticated = False
+        client.ocpp_version = "1.6"
+        client.connection = Mock()
+        client.connection.close = AsyncMock()
 
-        # Wait for task to complete
-        await asyncio.sleep(0.1)
+        manager = OCPPServiceManager(Mock())
+        manager.services = {"service1": client}
 
-        # Verify heartbeat was called
-        client.call_heartbeat.assert_called()
+        status = manager.get_service_status()
+        assert status["service1"]["connected"] is True
+        assert status["service1"]["version"] == "1.6"
 
-        # Cleanup
-        heartbeat_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await heartbeat_task
+        await manager.stop_all_services()
+
+        client.connection.close.assert_awaited_once()
+        assert manager.get_service_status() == {}

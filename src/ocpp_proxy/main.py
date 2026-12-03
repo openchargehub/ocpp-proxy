@@ -73,7 +73,7 @@ async def override_handler(request: web.Request) -> web.Response:
     manager = request.app["backend_manager"]
     manager.release_control()
     ok = await manager.request_control(backend_id)
-    return web.json_response({"success": ok, "owner": manager._lock_owner})
+    return web.json_response({"success": ok, "owner": manager.control_owner})
 
 
 async def status_handler(request: web.Request) -> web.Response:

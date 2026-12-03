@@ -106,9 +106,10 @@ class OCPPServiceManager:
                 self._connection_tasks[service_id].cancel()
                 del self._connection_tasks[service_id]
 
-            # Close WebSocket connection
-            if hasattr(client, "_connection"):
-                await client._connection.close()
+            # Close WebSocket connection (ChargePointBase exposes it publicly)
+            connection = getattr(client, "connection", None)
+            if connection is not None:
+                await connection.close()
 
             del self.services[service_id]
             _LOGGER.info(f"Disconnected from OCPP service {service_id}")
@@ -122,26 +123,30 @@ class OCPPServiceManager:
 
         # Treat OCPP services as special backend clients
         success = await self.backend_manager.request_control(f"ocpp_service_{service_id}")
+        if not success:
+            return False
 
-        if success and hasattr(self.backend_manager, "_app"):
-            # Forward the request to the charge point
-            cp = self.backend_manager._app.get("charge_point")
-            if cp:
-                try:
-                    if action == "RemoteStartTransaction":
-                        result = await cp.send_remote_start_transaction(
-                            connector_id=params.get("connector_id", 1), id_tag=params.get("id_tag")
-                        )
-                        return bool(result)
-                    if action == "RemoteStopTransaction":
-                        result = await cp.send_remote_stop_transaction(
-                            transaction_id=params.get("transaction_id")
-                        )
-                        return bool(result)
-                except Exception:
-                    _LOGGER.exception(f"Error forwarding {action} from service {service_id}")
+        cp = getattr(self.backend_manager, "charge_point", None)
+        if not cp:
+            return False
 
-        return False
+        # Forward the request to the charge point
+        try:
+            if action == "RemoteStartTransaction":
+                result = await cp.send_remote_start_transaction(
+                    connector_id=params.get("connector_id", 1), id_tag=params.get("id_tag")
+                )
+            elif action == "RemoteStopTransaction":
+                result = await cp.send_remote_stop_transaction(
+                    transaction_id=params.get("transaction_id")
+                )
+            else:
+                return False
+        except Exception:
+            _LOGGER.exception("Error forwarding %s from service %s", action, service_id)
+            return False
+        else:
+            return bool(result)
 
     def broadcast_event_to_services(self, event: dict[str, Any]) -> None:
         """Broadcast charger events to all connected OCPP services."""
