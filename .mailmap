@@ -1,0 +1,14 @@
+# Map historical author identities onto the canonical one so git log,
+# git shortlog and changelog tooling attribute correctly.
+#
+# Two commits (fde0f29, 867567f) were written with an "OpenChargeHub
+# <info@openchargehub.org>" identity that was set as a local git override
+# during Dependabot rebasing; it was never a separate contributor.
+#
+# Note: GitHub's contributors graph keys off verified account emails and does
+# not apply this file. To fold those commits into @matthewgall on github.com,
+# add and verify info@openchargehub.org as a secondary email at
+# https://github.com/settings/emails -- no history rewrite required.
+Matthew Gall <me@matthewgall.dev> OpenChargeHub <info@openchargehub.org>
+Matthew Gall <me@matthewgall.dev> <info@openchargehub.org>
+Matthew Gall <me@matthewgall.dev> Matthew Gall <matthewgall@users.noreply.github.com>
