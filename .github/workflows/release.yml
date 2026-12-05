@@ -104,8 +104,12 @@ jobs:
           ### Docker
 
           ```bash
-          docker pull ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+          docker pull ghcr.io/${{ github.repository }}:${{ steps.release_notes.outputs.VERSION }}
           ```
+
+          Note the image tags carry no leading `v`: docker.yml derives them with
+          metadata-action's semver pattern, so a `v0.2.0` git tag publishes
+          `0.2.0`, `0.2`, `0` and `latest`.
 
           ## Connecting a charger
 
