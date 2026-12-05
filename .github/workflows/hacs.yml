@@ -3,7 +3,7 @@ name: Home Assistant Add-on Validation
 # HACS dropped the "addon" category, so hacs/action rejects it with
 # "Category addon is not valid". Home Assistant add-ons are distributed through
 # the Supervisor add-on store, validated here against the documented
-# repository.yaml / addons/<slug>/config.yaml layout instead.
+# repository.json / addons/<slug>/config.yaml layout instead.
 
 on:
   push:
@@ -21,20 +21,53 @@ jobs:
     - name: Checkout
       uses: actions/checkout@v4
 
-    - name: Validate repository.yaml
+    - name: Validate repository config
       run: |
-        if [ ! -f "repository.yaml" ]; then
-          echo "::error::repository.yaml is missing; Home Assistant cannot recognise this as an add-on repository"
-          exit 1
-        fi
-        python3 -c "
-        import yaml, sys
-        repo = yaml.safe_load(open('repository.yaml'))
-        missing = [k for k in ('name', 'url', 'maintainers') if k not in repo]
-        if missing:
-            sys.exit(f'repository.yaml missing required keys: {missing}')
-        "
-        echo "repository.yaml is valid"
+        python3 <<'PY'
+        import json, pathlib, sys
+
+        # The supervisor resolves this with
+        # find_one_filetype(path, "repository", [".yaml", ".yml", ".json"]),
+        # which returns the first glob match with no suffix priority. More than
+        # one of these files therefore makes the picked file filesystem
+        # dependent, so exactly one must exist.
+        found = sorted(
+            p for p in pathlib.Path(".").glob("repository.*")
+            if p.suffix in (".yaml", ".yml", ".json")
+        )
+        if not found:
+            sys.exit("no repository.(json|yaml|yml); HA cannot recognise the add-on repo")
+        if len(found) > 1:
+            sys.exit(
+                "multiple repository config files "
+                f"{[p.name for p in found]}; the supervisor glob-picks one"
+            )
+
+        path = found[0]
+        print(f"using {path}")
+        text = path.read_text()
+        if path.suffix == ".json":
+            cfg = json.loads(text)
+        else:
+            import yaml
+            cfg = yaml.safe_load(text)
+
+        # Mirrors SCHEMA_REPOSITORY_CONFIG in supervisor/store/validate.py:
+        #   name (required str), url (optional Url), maintainer (optional str)
+        # with extra=REMOVE_EXTRA, so unknown keys are silently dropped rather
+        # than rejected. Use the singular `maintainer`; a `maintainers` list is
+        # discarded and the store then shows the maintainer as Unknown.
+        if not isinstance(cfg.get("name"), str) or not cfg.get("name"):
+            sys.exit("repository config requires a non-empty string 'name'")
+        for key in ("url", "maintainer"):
+            if key in cfg and not isinstance(cfg[key], str):
+                sys.exit(f"repository config '{key}' must be a string")
+        if "maintainer" not in cfg:
+            sys.exit("maintainer should be set so the add-on store credits the author")
+        if "maintainers" in cfg:
+            sys.exit("'maintainers' is not a valid key; use singular 'maintainer'")
+        print(f"repository config valid; maintainer: {cfg['maintainer']}")
+        PY
 
     - name: Validate add-on structure
       run: |

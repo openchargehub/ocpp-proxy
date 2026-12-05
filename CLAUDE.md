@@ -264,7 +264,12 @@ tests/
 
 The repository is an **HA add-on repository**, not an integration:
 
-- `repository.yaml` at the root marks it as an add-on repository
+- `repository.json` at the root marks it as an add-on repository. Keys are
+  `name`, `url` and singular `maintainer` (a string) - the supervisor schema uses
+  `extra=REMOVE_EXTRA`, so a `maintainers` list is silently dropped and the store
+  shows the maintainer as Unknown. Do not keep both `repository.yaml` and
+  `repository.json`: the supervisor globs `repository.*` and picks the first
+  match with no suffix priority.
 - `addons/ocpp-proxy/config.yaml` is the single add-on manifest
 - `addons/ocpp-proxy/run.sh` is the container entrypoint
 
