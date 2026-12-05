@@ -1,0 +1,18 @@
+# Review requests and attribution for the repository.
+# This is what GitHub shows as the owner of the code and routes reviews to.
+
+*                                           @matthewgall
+
+# Home Assistant add-on repository metadata
+/repository.yaml                            @matthewgall
+/addons/                                    @matthewgall
+/hacs.json                                  @matthewgall
+
+# Packaging and container image
+/pyproject.toml                             @matthewgall
+/poetry.lock                                @matthewgall
+/Dockerfile                                 @matthewgall
+/docker-compose.yml                         @matthewgall
+
+# CI / release pipelines
+/.github/workflows/                         @matthewgall

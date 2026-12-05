@@ -6,7 +6,8 @@
   "homeassistant": "2023.1.0",
   "render_readme": true,
   "documentation": "https://github.com/openchargehub/ocpp-proxy/blob/main/README.md",
-  "codeowners": ["@openchargehub"],
+  "codeowners": ["@matthewgall"],
+  "author": "Matthew Gall",
   "iot_class": "Local Polling",
-  "version": "0.1.0"
+  "version": "0.2.0"
 }

@@ -18,6 +18,7 @@ The proxy sits between a single EV charger and multiple backend services (energy
 
 ### ⚡ **Intelligent Sharing**
 - Single charger connection supports multiple backend subscribers
+- Multiple chargers can connect at once, each tracked by its charge point id
 - Real-time event broadcasting to all connected services
 - Automatic control arbitration with safety-first design
 
@@ -255,13 +256,19 @@ Homeowner with EV charger wants to:
 
 ### Planned Features
 - Advanced pricing APIs
-- Multi-charger support
 - Enhanced authentication mechanisms
 - Real-time analytics dashboard
 
+## 👤 Author & Maintenance
+
+**Matthew Gall** — <me@matthewgall.dev> · GitHub [@matthewgall](https://github.com/matthewgall)
+
+Maintained under the `openchargehub` organisation, with the add-on published to
+the Home Assistant add-on store from this repository.
+
 ## 📄 License
 
-Open source - check license file for details.
+Released under the [MIT License](LICENSE) — Copyright (c) 2025-2026 Matthew Gall.
 
 ## 🤝 Contributing
 

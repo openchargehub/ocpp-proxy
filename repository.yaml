@@ -2,4 +2,4 @@ name: OCPP Proxy
 url: https://github.com/openchargehub/ocpp-proxy
 introduction: Share a single OCPP charger across multiple backend services
 maintainers:
-  - OpenChargeHub <info@openchargehub.org>
+  - Matthew Gall <me@matthewgall.dev>

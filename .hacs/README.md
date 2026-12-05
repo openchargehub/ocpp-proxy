@@ -71,10 +71,17 @@ ocpp_services:
 
 ## Endpoints
 
-- **WebSocket**: `/charger` (OCPP connection)
+- **WebSocket**: `/<charge point id>` (charger OCPP connection; chargers append
+  their own identity to the base URL, so `ws://homeassistant.local:9000` is enough)
+- **WebSocket**: `/charger` (same handler, for chargers set to a full path)
 - **WebSocket**: `/backend?id=backend_id` (Backend services)
 - **Web UI**: `/` (Status and documentation)
 - **REST API**: `/sessions`, `/status`, `/override`
+
+## Author
+
+Maintained by **Matthew Gall** — <me@matthewgall.dev> / [@matthewgall](https://github.com/matthewgall).
+Licensed under the MIT License.
 
 ## Support
 

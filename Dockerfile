@@ -41,11 +41,11 @@ LABEL \
     io.hass.arch="${BUILD_ARCH}" \
     io.hass.type="addon" \
     io.hass.version="${BUILD_VERSION}" \
-    maintainer="OpenChargeHub" \
+    maintainer="Matthew Gall <me@matthewgall.dev>" \
     org.opencontainers.image.title="OCPP Proxy" \
     org.opencontainers.image.description="Multi-version OCPP proxy for secure EV charger sharing" \
-    org.opencontainers.image.vendor="OpenChargeHub" \
-    org.opencontainers.image.authors="OpenChargeHub" \
+    org.opencontainers.image.vendor="Matthew Gall" \
+    org.opencontainers.image.authors="Matthew Gall <me@matthewgall.dev>" \
     org.opencontainers.image.licenses="MIT" \
     org.opencontainers.image.url="https://github.com/openchargehub/ocpp-proxy" \
     org.opencontainers.image.source="https://github.com/openchargehub/ocpp-proxy" \

@@ -2,7 +2,7 @@
 name = "ocpp-proxy"
 version = "0.2.0"
 description = "OCPP 1.6 & 2.0.1 JSON WebSocket proxy for EV charger sharing"
-authors = ["OpenChargeHub"]
+authors = ["Matthew Gall <me@matthewgall.dev>"]
 readme = "README.md"
 packages = [{include = "ocpp_proxy", from = "src"}]
 
