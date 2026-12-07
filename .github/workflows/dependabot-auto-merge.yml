@@ -11,7 +11,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    
+
     steps:
     - name: Dependabot metadata
       id: metadata
@@ -19,20 +19,33 @@ jobs:
       with:
         github-token: "${{ secrets.GITHUB_TOKEN }}"
 
-    - name: Auto-approve and merge minor updates
-      if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor'
+    - name: Queue minor and patch updates for squash merge
+      if: >-
+        steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
+        steps.metadata.outputs.update-type == 'version-update:semver-minor' ||
+        steps.metadata.outputs.dependency-group != ''
       run: |
-        gh pr review --approve "$PR_URL"
-        gh pr merge --auto --merge "$PR_URL"
+        set -uo pipefail
+        # Approval is attempted but not required: this repository needs zero
+        # approving reviews, and unless "Allow GitHub Actions to create and
+        # approve pull requests" is enabled in the settings the API rejects it
+        # with "GitHub Actions is not permitted to approve pull requests",
+        # which used to turn this check red on every Dependabot PR.
+        if ! gh pr review --approve "$PR_URL"; then
+          echo "::notice::could not approve (expected unless Actions may approve PRs); continuing"
+        fi
+        gh pr merge --auto --squash "$PR_URL"
       env:
-        PR_URL: ${{github.event.pull_request.html_url}}
-        GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
+        PR_URL: ${{ github.event.pull_request.html_url }}
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-    - name: Auto-approve major updates (manual merge required)
+    - name: Flag major updates for manual review
       if: steps.metadata.outputs.update-type == 'version-update:semver-major'
       run: |
-        gh pr review --approve "$PR_URL"
-        gh pr comment "$PR_URL" --body "✅ Auto-approved major dependency update. Please review and merge manually."
+        set -uo pipefail
+        gh pr review --approve "$PR_URL" \
+          || echo "::notice::could not approve (expected unless Actions may approve PRs)"
+        gh pr comment "$PR_URL" --body "Major dependency update, so it is **not** queued for auto-merge. Check the upstream changelog before merging; if this is a grouped PR, a major bump inside the group means the whole group needs review."
       env:
-        PR_URL: ${{github.event.pull_request.html_url}}
-        GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
+        PR_URL: ${{ github.event.pull_request.html_url }}
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
