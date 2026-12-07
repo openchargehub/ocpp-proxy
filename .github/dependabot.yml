@@ -1,4 +1,54 @@
 version: 2
+
+# Grouping keeps one dependency refresh to a single PR per ecosystem rather
+# than a stack of PRs that all edit the same poetry.lock and therefore conflict
+# with each other. Minor and patch updates are bundled; majors stay as their own
+# PRs so they still get individual review.
+groups:
+  # Runtime Python dependencies: one PR per week for minor + patch.
+  python-runtime:
+    applies-to: version-updates
+    dependency-type: production
+    update-types:
+      - "minor"
+      - "patch"
+    patterns:
+      - "*"
+    exclude-patterns:
+      - "python"
+
+  # Test and lint tooling: grouped separately from runtime so a ruff/mypy jump
+  # can be reverted without touching anything that ships.
+  python-development:
+    applies-to: version-updates
+    dependency-type: development
+    update-types:
+      - "minor"
+      - "patch"
+    patterns:
+      - "*"
+
+  python-security:
+    applies-to: security-updates
+    patterns:
+      - "*"
+
+  github-actions:
+    applies-to: version-updates
+    update-types:
+      - "minor"
+      - "patch"
+    patterns:
+      - "*"
+
+  docker-images:
+    applies-to: version-updates
+    update-types:
+      - "minor"
+      - "patch"
+    patterns:
+      - "*"
+
 updates:
   # Python dependencies via Poetry
   - package-ecosystem: "pip"
@@ -8,16 +58,32 @@ updates:
       day: "monday"
       time: "06:00"
     reviewers:
-      - "openchargehub"
+      - "matthewgall"
     assignees:
-      - "openchargehub"
+      - "matthewgall"
     commit-message:
       prefix: "deps"
       include: "scope"
+    groups:
+      - python-runtime
+      - python-development
+      - python-security
     labels:
       - "dependencies"
       - "python"
-    open-pull-requests-limit: 5
+    # Grouped updates collapse to one or two PRs, so leave headroom for majors
+    # that stay individual.
+    open-pull-requests-limit: 10
+    ignore:
+      # aioresponses constructs aiohttp.ClientResponse without the
+      # stream_writer keyword that aiohttp 3.14 made required, so every
+      # test_ha_bridge test using the @aioresponses decorator fails (12 of
+      # them) on 3.14. Confirmed against aioresponses 0.7.8 and 0.7.9.
+      # 3.13.5 is still eligible and carries the CVE-2026-34516 fix (3.13.4+),
+      # so this cap does not weaken the security posture.
+      # Remove once aioresponses supports aiohttp >= 3.14.
+      - dependency-name: "aiohttp"
+        versions: [">= 3.14.0"]
 
   # GitHub Actions
   - package-ecosystem: "github-actions"
@@ -27,16 +93,18 @@ updates:
       day: "monday"
       time: "06:00"
     reviewers:
-      - "openchargehub"
+      - "matthewgall"
     assignees:
-      - "openchargehub"
+      - "matthewgall"
     commit-message:
       prefix: "ci"
       include: "scope"
+    groups:
+      - github-actions
     labels:
       - "dependencies"
       - "github-actions"
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 10
 
   # Docker base images
   - package-ecosystem: "docker"
@@ -46,13 +114,15 @@ updates:
       day: "monday"
       time: "06:00"
     reviewers:
-      - "openchargehub"
+      - "matthewgall"
     assignees:
-      - "openchargehub"
+      - "matthewgall"
     commit-message:
       prefix: "docker"
       include: "scope"
+    groups:
+      - docker-images
     labels:
       - "dependencies"
       - "docker"
-    open-pull-requests-limit: 2
+    open-pull-requests-limit: 5
