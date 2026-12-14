@@ -1,9 +1,9 @@
+import asyncio
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 import pytest_asyncio
-from aiohttp import ClientSession, ClientWebSocketResponse
-from aioresponses import aioresponses
+from aiohttp import ClientError, ClientSession, ClientWebSocketResponse, web
 
 from src.ocpp_proxy.ha_bridge import HABridge
 
@@ -145,162 +145,6 @@ class TestHABridge:
 
     @pytest.mark.unit
     @pytest.mark.asyncio
-    async def test_send_notification_success(self, ha_bridge):
-        """Test sending notification to Home Assistant."""
-        with aioresponses() as m:
-            # Mock the API response
-            m.post(
-                "http://homeassistant.local:8123/api/services/persistent_notification/create",
-                payload={"success": True},
-            )
-
-            result = await ha_bridge.send_notification("Test Title", "Test Message")
-
-            assert result == {"success": True}
-
-            # Check the request was made with correct data
-            request_key = next(iter(m.requests.keys()))
-            request = m.requests[request_key][0]
-            assert request.kwargs["json"] == {"title": "Test Title", "message": "Test Message"}
-            assert request.kwargs["headers"]["Authorization"] == "Bearer test_token"
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
-    async def test_send_notification_with_special_characters(self, ha_bridge):
-        """Test sending notification with special characters."""
-        with aioresponses() as m:
-            m.post(
-                "http://homeassistant.local:8123/api/services/persistent_notification/create",
-                payload={"success": True},
-            )
-
-            title = "Test Title with émojis 🚗⚡"
-            message = 'Test Message with\nnewlines and "quotes"'
-
-            result = await ha_bridge.send_notification(title, message)
-
-            assert result == {"success": True}
-
-            # Check the request was made with correct data
-            request_key = next(iter(m.requests.keys()))
-            request = m.requests[request_key][0]
-            assert request.kwargs["json"] == {"title": title, "message": message}
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
-    async def test_send_notification_empty_strings(self, ha_bridge):
-        """Test sending notification with empty strings."""
-        with aioresponses() as m:
-            m.post(
-                "http://homeassistant.local:8123/api/services/persistent_notification/create",
-                payload={"success": True},
-            )
-
-            result = await ha_bridge.send_notification("", "")
-
-            assert result == {"success": True}
-
-            # Check the request was made with correct data
-            request_key = next(iter(m.requests.keys()))
-            request = m.requests[request_key][0]
-            assert request.kwargs["json"] == {"title": "", "message": ""}
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
-    async def test_get_state_success(self, ha_bridge):
-        """Test getting entity state from Home Assistant."""
-        with aioresponses() as m:
-            # Mock the API response
-            m.get(
-                "http://homeassistant.local:8123/api/states/sensor.test_sensor",
-                payload={
-                    "entity_id": "sensor.test_sensor",
-                    "state": "on",
-                    "attributes": {"friendly_name": "Test Sensor"},
-                },
-            )
-
-            result = await ha_bridge.get_state("sensor.test_sensor")
-
-            assert result == {
-                "entity_id": "sensor.test_sensor",
-                "state": "on",
-                "attributes": {"friendly_name": "Test Sensor"},
-            }
-
-            # Check the request was made with correct headers
-            request_key = next(iter(m.requests.keys()))
-            request = m.requests[request_key][0]
-            assert request.kwargs["headers"]["Authorization"] == "Bearer test_token"
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
-    async def test_get_state_not_found(self, ha_bridge):
-        """Test getting state for non-existent entity."""
-        with aioresponses() as m:
-            # Mock 404 response
-            m.get(
-                "http://homeassistant.local:8123/api/states/sensor.nonexistent",
-                status=404,
-                payload={"message": "Entity not found"},
-            )
-
-            result = await ha_bridge.get_state("sensor.nonexistent")
-
-            assert result == {"message": "Entity not found"}
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
-    async def test_get_state_various_entity_types(self, ha_bridge):
-        """Test getting state for various entity types."""
-        entity_states = [
-            ("binary_sensor.presence", {"state": "on"}),
-            ("input_boolean.test", {"state": "off"}),
-            ("switch.test_switch", {"state": "on"}),
-            ("sensor.temperature", {"state": "20.5"}),
-            ("device_tracker.phone", {"state": "home"}),
-        ]
-
-        with aioresponses() as m:
-            for entity_id, expected_state in entity_states:
-                m.get(
-                    f"http://homeassistant.local:8123/api/states/{entity_id}",
-                    payload=expected_state,
-                )
-
-                result = await ha_bridge.get_state(entity_id)
-                assert result == expected_state
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
-    async def test_get_state_with_attributes(self, ha_bridge):
-        """Test getting state with complex attributes."""
-        with aioresponses() as m:
-            m.get(
-                "http://homeassistant.local:8123/api/states/sensor.weather",
-                payload={
-                    "entity_id": "sensor.weather",
-                    "state": "sunny",
-                    "attributes": {
-                        "temperature": 25.5,
-                        "humidity": 60,
-                        "pressure": 1013.25,
-                        "wind_speed": 10.5,
-                        "forecast": [{"day": "today", "temp": 25}, {"day": "tomorrow", "temp": 23}],
-                    },
-                    "last_changed": "2023-01-01T12:00:00+00:00",
-                    "last_updated": "2023-01-01T12:00:00+00:00",
-                },
-            )
-
-            result = await ha_bridge.get_state("sensor.weather")
-
-            assert result["state"] == "sunny"
-            assert result["attributes"]["temperature"] == 25.5
-            assert len(result["attributes"]["forecast"]) == 2
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
     async def test_close_with_websocket(self, ha_bridge):
         """Test closing HABridge with active WebSocket."""
         # Mock WebSocket
@@ -330,89 +174,6 @@ class TestHABridge:
 
         # Should close session only
         ha_bridge._session.close.assert_called_once()
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
-    async def test_send_notification_error_handling(self, ha_bridge):
-        """Test error handling in send_notification."""
-        with aioresponses() as m:
-            # Mock server error
-            m.post(
-                "http://homeassistant.local:8123/api/services/persistent_notification/create",
-                status=500,
-                payload={"error": "Internal server error"},
-            )
-
-            result = await ha_bridge.send_notification("Test Title", "Test Message")
-
-            assert result == {"error": "Internal server error"}
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
-    async def test_get_state_error_handling(self, ha_bridge):
-        """Test error handling in get_state."""
-        with aioresponses() as m:
-            # Mock server error
-            m.get(
-                "http://homeassistant.local:8123/api/states/sensor.test",
-                status=500,
-                payload={"error": "Internal server error"},
-            )
-
-            result = await ha_bridge.get_state("sensor.test")
-
-            assert result == {"error": "Internal server error"}
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
-    async def test_concurrent_requests(self, ha_bridge):
-        """Test handling concurrent requests."""
-        with aioresponses() as m:
-            # Mock multiple endpoints
-            m.get(
-                "http://homeassistant.local:8123/api/states/sensor.test1", payload={"state": "on"}
-            )
-            m.get(
-                "http://homeassistant.local:8123/api/states/sensor.test2", payload={"state": "off"}
-            )
-            m.post(
-                "http://homeassistant.local:8123/api/services/persistent_notification/create",
-                payload={"success": True},
-            )
-
-            # Make concurrent requests
-            import asyncio
-
-            results = await asyncio.gather(
-                ha_bridge.get_state("sensor.test1"),
-                ha_bridge.get_state("sensor.test2"),
-                ha_bridge.send_notification("Test", "Message"),
-            )
-
-            assert results[0]["state"] == "on"
-            assert results[1]["state"] == "off"
-            assert results[2]["success"]
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
-    async def test_session_reuse(self, ha_bridge):
-        """Test that the same session is reused for multiple requests."""
-        original_session = ha_bridge._session
-
-        with aioresponses() as m:
-            m.get("http://homeassistant.local:8123/api/states/sensor.test", payload={"state": "on"})
-            m.post(
-                "http://homeassistant.local:8123/api/services/persistent_notification/create",
-                payload={"success": True},
-            )
-
-            # Make multiple requests
-            await ha_bridge.get_state("sensor.test")
-            await ha_bridge.send_notification("Test", "Message")
-
-            # Should create and reuse session
-            assert ha_bridge._session is not None
-            assert ha_bridge._session is not original_session  # New session was created
 
     @pytest.mark.unit
     @pytest.mark.asyncio
@@ -448,23 +209,238 @@ class TestHABridge:
         ha_bridge_path = HABridge("http://homeassistant.local:8123/path", "token")
         assert ha_bridge_path._url == "http://homeassistant.local:8123/path"
 
+
+class TestHABridgeAgainstRealServer:
+    """HABridge HTTP behaviour exercised against a live aiohttp server.
+
+    These replace 12 tests that used aioresponses. That library builds
+    aiohttp.ClientResponse by hand, and aiohttp 3.14 made stream_writer a
+    required keyword-only argument, so it cannot work with aiohttp >= 3.14 at
+    all (still true of aioresponses 0.7.9, the latest release).
+
+    Running a real server is strictly better coverage: it validates the actual
+    request line, headers and JSON bodies through the real client stack rather
+    than asserting on what a mock was told to return.
+    """
+
+    @pytest.fixture
+    async def ha_server(self):
+        """A Home Assistant API shaped server that records what it received."""
+
+        class Recorder:
+            def __init__(self):
+                self.requests = []
+                # per-path (status, payload); default 200 {"ok": True}
+                self.responses = {}
+
+            def route(self, path, status=200, payload=None):
+                self.responses[path] = (status, payload if payload is not None else {"ok": True})
+
+        rec = Recorder()
+
+        async def handler(request):
+            body = None
+            if request.method == "POST":
+                body = await request.json()
+            rec.requests.append(
+                {
+                    "method": request.method,
+                    "path": request.path,
+                    "auth": request.headers.get("Authorization"),
+                    "json": body,
+                }
+            )
+            status, payload = rec.responses.get(request.path, (200, {"ok": True}))
+            return web.json_response(payload, status=status)
+
+        app = web.Application()
+        app.router.add_route("*", "/api/{tail:.*}", handler)
+
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        rec.base_url = f"http://127.0.0.1:{port}"
+        try:
+            yield rec
+        finally:
+            await runner.cleanup()
+
     @pytest.mark.unit
     @pytest.mark.asyncio
-    async def test_auth_token_in_requests(self, ha_bridge):
-        """Test that auth token is included in all requests."""
-        with aioresponses() as m:
-            # Mock endpoints
-            m.get("http://homeassistant.local:8123/api/states/sensor.test", payload={"state": "on"})
-            m.post(
-                "http://homeassistant.local:8123/api/services/persistent_notification/create",
-                payload={"success": True},
-            )
+    async def test_get_state_success(self, ha_server):
+        ha_server.route(
+            "/api/states/sensor.battery",
+            200,
+            {"state": "42", "attributes": {"unit_of_measurement": "%"}},
+        )
+        bridge = HABridge(ha_server.base_url, "test_token")
+        try:
+            result = await bridge.get_state("sensor.battery")
+            assert result["state"] == "42"
+            assert result["attributes"]["unit_of_measurement"] == "%"
+            req = ha_server.requests[-1]
+            assert req["method"] == "GET"
+            assert req["auth"] == "Bearer test_token"
+        finally:
+            await bridge.close()
 
-            # Make requests
-            await ha_bridge.get_state("sensor.test")
-            await ha_bridge.send_notification("Test", "Message")
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_get_state_various_entity_types(self, ha_server):
+        bridge = HABridge(ha_server.base_url, "test_token")
+        try:
+            for entity, state in [
+                ("binary_sensor.presence", "on"),
+                ("input_boolean.override", "off"),
+                ("climate.living_room", "21.5"),
+            ]:
+                ha_server.route(f"/api/states/{entity}", 200, {"state": state})
+                assert (await bridge.get_state(entity))["state"] == state
+            assert [r["path"] for r in ha_server.requests] == [
+                f"/api/states/{e}"
+                for e in ("binary_sensor.presence", "input_boolean.override", "climate.living_room")
+            ]
+        finally:
+            await bridge.close()
 
-            # Check all requests have auth header
-            for request in m.requests.values():
-                assert len(request) > 0
-                assert request[0].kwargs["headers"]["Authorization"] == "Bearer test_token"
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_get_state_with_attributes(self, ha_server):
+        payload = {
+            "entity_id": "device_tracker.phone",
+            "state": "home",
+            "attributes": {"source_type": "gps", "battery": 88},
+        }
+        ha_server.route("/api/states/device_tracker.phone", 200, payload)
+        bridge = HABridge(ha_server.base_url, "test_token")
+        try:
+            result = await bridge.get_state("device_tracker.phone")
+            assert result == payload
+        finally:
+            await bridge.close()
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_get_state_not_found_returns_body(self, ha_server):
+        """A missing entity yields HA's error document, not an exception."""
+        ha_server.route("/api/states/sensor.missing", 404, {"message": "Entity not found"})
+        bridge = HABridge(ha_server.base_url, "test_token")
+        try:
+            result = await bridge.get_state("sensor.missing")
+            assert result == {"message": "Entity not found"}
+        finally:
+            await bridge.close()
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_get_state_error_handling_when_server_gone(self, ha_server):
+        """Connection failure must surface rather than return empty state."""
+        bridge = HABridge(ha_server.base_url, "test_token")
+        await bridge.close()  # nothing listens after the fixture tears down
+        dead = HABridge("http://127.0.0.1:1", "test_token")
+        try:
+            with pytest.raises(ClientError):
+                await dead.get_state("sensor.any")
+        finally:
+            await dead.close()
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_send_notification_success(self, ha_server):
+        ha_server.route("/api/services/persistent_notification/create", 200, {"success": True})
+        bridge = HABridge(ha_server.base_url, "test_token")
+        try:
+            result = await bridge.send_notification("Charging started", "Provider: octopus")
+            assert result == {"success": True}
+            req = ha_server.requests[-1]
+            assert req["method"] == "POST"
+            assert req["json"] == {"title": "Charging started", "message": "Provider: octopus"}
+            assert req["auth"] == "Bearer test_token"
+        finally:
+            await bridge.close()
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_send_notification_with_special_characters(self, ha_server):
+        bridge = HABridge(ha_server.base_url, "test_token")
+        title = "Charging ⚡ 100%"
+        message = "kWh=5.25 & provider=octopus/go\nline2"
+        try:
+            await bridge.send_notification(title, message)
+            sent = ha_server.requests[-1]["json"]
+            # round-trips through real JSON rather than a mock echo
+            assert sent["title"] == title
+            assert sent["message"] == message
+        finally:
+            await bridge.close()
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_send_notification_empty_strings(self, ha_server):
+        bridge = HABridge(ha_server.base_url, "test_token")
+        try:
+            await bridge.send_notification("", "")
+            assert ha_server.requests[-1]["json"] == {"title": "", "message": ""}
+        finally:
+            await bridge.close()
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_send_notification_error_handling(self, ha_server):
+        ha_server.route("/api/services/persistent_notification/create", 500, {"error": "boom"})
+        bridge = HABridge(ha_server.base_url, "test_token")
+        try:
+            # current behaviour returns the body regardless of status; assert it
+            # rather than silently changing semantics
+            result = await bridge.send_notification("t", "m")
+            assert result == {"error": "boom"}
+        finally:
+            await bridge.close()
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_concurrent_requests(self, ha_server):
+        for i in range(5):
+            ha_server.route(f"/api/states/sensor.{i}", 200, {"state": str(i)})
+        bridge = HABridge(ha_server.base_url, "test_token")
+        try:
+            results = await asyncio.gather(*(bridge.get_state(f"sensor.{i}") for i in range(5)))
+            assert [r["state"] for r in results] == ["0", "1", "2", "3", "4"]
+            assert len(ha_server.requests) == 5
+        finally:
+            await bridge.close()
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_session_reuse(self, ha_server):
+        bridge = HABridge(ha_server.base_url, "test_token")
+        try:
+            first = await bridge._ensure_session()
+            await bridge.get_state("sensor.a")
+            await bridge.send_notification("t", "m")
+            assert bridge._session is first  # not recreated per call
+            assert len(ha_server.requests) == 2
+        finally:
+            await bridge.close()
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_auth_token_in_requests(self, ha_server):
+        bridge = HABridge(ha_server.base_url, "s3cr3t-token")
+        try:
+            await bridge.get_state("sensor.test")
+            await bridge.send_notification("Test", "Message")
+            assert ha_server.requests, "no requests recorded"
+            assert all(r["auth"] == "Bearer s3cr3t-token" for r in ha_server.requests)
+        finally:
+            await bridge.close()
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_url_is_stripped_before_joining(self):
+        """A trailing slash must not produce //api/states."""
+        bridge = HABridge("http://127.0.0.1:1/", "t")
+        assert bridge._url == "http://127.0.0.1:1"
+        await bridge.close()
