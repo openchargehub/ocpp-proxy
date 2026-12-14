@@ -90,6 +90,16 @@ jobs:
         tag_name: ${{ github.ref_name }}
         release_name: OCPP Proxy ${{ github.ref_name }}
         body: |
+          ## About
+
+          A secure, lightweight OCPP 1.6 / 2.0.1 JSON WebSocket proxy that sits
+          between one EV charger and multiple backend services, shipped as a
+          Home Assistant add-on.
+
+          **Author / maintainer:** Matthew Gall - <me@matthewgall.dev> /
+          [@matthewgall](https://github.com/matthewgall)
+          **License:** [MIT](https://github.com/openchargehub/ocpp-proxy/blob/main/LICENSE)
+
           ## Installation
 
           ### Home Assistant Add-on
