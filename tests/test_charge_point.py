@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 from unittest.mock import AsyncMock, Mock, PropertyMock
 
 import pytest
@@ -1069,3 +1071,94 @@ class TestSubprotocolMapping:
     )
     def test_version_from_subprotocol(self, subprotocol, expected):
         assert ChargePointFactory.version_from_subprotocol(subprotocol) == expected
+
+
+class TestOutboundChargePointRole:
+    """start() is used for outbound OCPP service connections.
+
+    These run against a real local websockets server. Patching the socket hid
+    the failure mode: ChargePoint.call() sends and then waits on a response
+    queue that only route_message feeds, so awaiting BootNotification before a
+    reader exists blocked for the full 30s _response_timeout and raised
+    TimeoutError. Every mocked test passed with that deadlock in place.
+    """
+
+    @staticmethod
+    async def _boot_against_server(cp_cls, subprotocol, action_expected):
+        import time
+        from json import dumps, loads
+
+        import websockets
+        from websockets.asyncio.server import serve
+
+        received = []
+
+        async def handler(ws):
+            while True:
+                try:
+                    msg = loads(await asyncio.wait_for(ws.recv(), timeout=5))
+                except Exception:
+                    return
+                received.append(msg)
+                if msg[0] == 2:
+                    await ws.send(
+                        dumps(
+                            [
+                                3,
+                                msg[1],
+                                {
+                                    "status": "Accepted",
+                                    "interval": 10,
+                                    "currentTime": "2026-01-01T00:00:00Z",
+                                },
+                            ]
+                        )
+                    )
+                    if msg[2] == "BootNotification":
+                        return
+
+        server = await serve(handler, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        elapsed = 0.0
+        try:
+            conn = await websockets.connect(
+                f"ws://127.0.0.1:{port}/ocpp/CPX", subprotocols=[subprotocol]
+            )
+            cp = cp_cls("CPX", conn)
+            started = time.monotonic()
+            # start() may end via ConnectionClosed once the peer hangs up; the
+            # point of this test is how *fast* it gets there.
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(cp.start(), timeout=8)
+            elapsed = time.monotonic() - started
+        finally:
+            server.close()
+            await server.wait_closed()
+
+        return received, elapsed
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_v16_start_boots_without_deadlock(self):
+        received, elapsed = await self._boot_against_server(
+            ChargePointV16, "ocpp1.6", "BootNotification"
+        )
+
+        assert [m[2] for m in received if m[0] == 2] == ["BootNotification"]
+        # Regression guard: the deadlock took the full 30s response timeout.
+        assert elapsed < 5, f"start() took {elapsed:.1f}s; BootNotification response not routed"
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_v201_start_boots_without_deadlock(self):
+        received, elapsed = await self._boot_against_server(
+            ChargePointV201, "ocpp2.0.1", "BootNotification"
+        )
+
+        assert [m[2] for m in received if m[0] == 2] == ["BootNotification"]
+        assert elapsed < 5, f"start() took {elapsed:.1f}s; BootNotification response not routed"
+        # The typed datatypes must still serialise to the OCPP 2.0.1 wire shape.
+        payload = received[0][3]
+        assert payload["chargingStation"]["model"] == "EVProxy"
+        assert payload["chargingStation"]["vendorName"] == "OCPPProxy"
+        assert payload["reason"] == "PowerUp"

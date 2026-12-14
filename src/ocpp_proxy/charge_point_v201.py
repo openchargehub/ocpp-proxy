@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 import datetime
 import logging
 from typing import Any
@@ -43,15 +45,24 @@ class ChargePointV201(ChargePointBase, OCPPChargePoint):
     # ends when the peer disconnects.
     async def start(self) -> None:  # type: ignore[override]
         """Act as a charge point towards an external CSMS (outbound services)."""
-        await self.call(
-            call.BootNotification(
-                charging_station=datatypes.ChargingStationType(
-                    vendor_name="OCPPProxy", model="EVProxy"
-                ),
-                reason=BootReasonEnumType.power_up,
+        # See ChargePointV16.start(): call() needs a concurrent reader or it
+        # deadlocks waiting for a response nothing is routing.
+        reader = asyncio.create_task(self.serve_as_csms())
+        try:
+            await self.call(
+                call.BootNotification(
+                    charging_station=datatypes.ChargingStationType(
+                        vendor_name="OCPPProxy", model="EVProxy"
+                    ),
+                    reason=BootReasonEnumType.power_up,
+                )
             )
-        )
-        await self.serve_as_csms()
+            await reader
+        finally:
+            if not reader.done():
+                reader.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await reader
 
     async def send_remote_start_transaction(self, connector_id: int, id_tag: str) -> bool:
         """Send RequestStartTransaction command to charger."""

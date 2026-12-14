@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 import datetime
 import logging
 from typing import Any
@@ -46,13 +48,24 @@ class ChargePointV16(ChargePointBase, OCPPChargePoint):
         then keeps routing incoming frames, so remote control requests from the
         service are actually handled instead of sitting unread in the socket.
         """
-        await self.call(
-            call.BootNotification(
-                charge_point_vendor="OCPPProxy",
-                charge_point_model="EVProxy",
+        # The reader must already be running before call() is issued:
+        # ChargePoint.call() sends, then waits on _response_queue, which only
+        # route_message feeds. Awaiting the boot call with no reader parked
+        # deadlocks for _response_timeout (30s) and raises TimeoutError.
+        reader = asyncio.create_task(self.serve_as_csms())
+        try:
+            await self.call(
+                call.BootNotification(
+                    charge_point_vendor="OCPPProxy",
+                    charge_point_model="EVProxy",
+                )
             )
-        )
-        await self.serve_as_csms()
+            await reader
+        finally:
+            if not reader.done():
+                reader.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await reader
 
     async def send_remote_start_transaction(self, connector_id: int, id_tag: str) -> bool:
         """Send RemoteStartTransaction command to charger."""
