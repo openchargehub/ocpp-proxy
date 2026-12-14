@@ -656,8 +656,8 @@ class TestOCPPServiceFlows:
         # Mock websockets.connect to capture auth headers
         auth_headers = []
 
-        async def mock_connect(url, extra_headers=None, **kwargs):
-            auth_headers.append(extra_headers or {})
+        async def mock_connect(url, additional_headers=None, **kwargs):
+            auth_headers.append(additional_headers or {})
             # Return a mock connection
             return Mock()
 

@@ -13,7 +13,9 @@ aiohttp = ">=3.9.0,<3.14"
 # Capped: aiohttp 3.14 made ClientResponse's stream_writer keyword required, and
 # aioresponses never passes it, which breaks 12 test_ha_bridge tests. Drop the cap
 # when aioresponses supports aiohttp >= 3.14. See .github/dependabot.yml ignore.
-websockets = ">=12.0"
+websockets = ">=14.0"
+# Floor is 14 because connect() dropped the extra_headers kwarg there; the code
+# passes additional_headers. The lock is on 17.4.
 PyYAML = ">=6.0.0"
 
 [tool.poetry.group.dev.dependencies]

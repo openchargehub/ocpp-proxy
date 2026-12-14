@@ -75,7 +75,12 @@ class OCPPServiceManager:
             # Create WebSocket connection
             connection = await websockets.connect(
                 url,
-                extra_headers=auth_headers,
+                # Renamed from extra_headers in websockets 13 and the old name was
+                # removed in 14. Passing extra_headers now leaks an unexpected
+                # keyword down to loop.create_connection() and raises TypeError,
+                # which the broad except below used to swallow, so every service
+                # connection failed silently.
+                additional_headers=auth_headers,
                 subprotocols=subprotocols,
                 ping_interval=30,
                 ping_timeout=10,

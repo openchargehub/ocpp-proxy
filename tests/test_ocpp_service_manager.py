@@ -112,7 +112,7 @@ class TestOCPPServiceManager:
             # Should connect with correct headers
             mock_connect.assert_called_once_with(
                 "wss://test.com/ocpp",
-                extra_headers={"Authorization": "Bearer test_token"},
+                additional_headers={"Authorization": "Bearer test_token"},
                 subprotocols=["ocpp1.6"],
                 ping_interval=30,
                 ping_timeout=10,
@@ -152,7 +152,7 @@ class TestOCPPServiceManager:
 
             # Should connect with basic auth header
             call_args = mock_connect.call_args
-            headers = call_args[1]["extra_headers"]
+            headers = call_args[1]["additional_headers"]
             assert "Authorization" in headers
             assert headers["Authorization"].startswith("Basic ")
 
@@ -180,7 +180,7 @@ class TestOCPPServiceManager:
 
             # Should connect without auth headers
             call_args = mock_connect.call_args
-            headers = call_args[1]["extra_headers"]
+            headers = call_args[1]["additional_headers"]
             assert "Authorization" not in headers
 
     @pytest.mark.unit
@@ -473,3 +473,96 @@ class TestOCPPServiceManager:
         assert not status["service2"]["connected"]
         assert not status["service2"]["authenticated"]
         assert status["service2"]["version"] == "2.0.1"
+
+
+class TestWebsocketsConnectContract:
+    """Guards for the real websockets.connect() signature.
+
+    The other tests patch websockets.connect with a mock, so a renamed or
+    removed keyword argument is invisible to them: websockets 14 removed
+    extra_headers (renamed additional_headers in 13) and connect_service kept
+    passing it, so every outbound service connection raised TypeError inside a
+    broad except and silently never connected.
+    """
+
+    @staticmethod
+    def _connect_kwargs():
+        """The keyword arguments connect_service passes to websockets.connect."""
+        import ast
+        from pathlib import Path
+
+        src = Path("src/ocpp_proxy/ocpp_service_manager.py").read_text()
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                func = node.func
+                if (
+                    isinstance(func, ast.Attribute)
+                    and func.attr == "connect"
+                    and isinstance(func.value, ast.Name)
+                    and func.value.id == "websockets"
+                ):
+                    return {kw.arg for kw in node.keywords if kw.arg}
+        raise AssertionError("no websockets.connect() call found")
+
+    @pytest.mark.unit
+    def test_all_kwargs_accepted_by_websockets_connect(self):
+        """Every kwarg we pass must exist on the installed websockets.connect."""
+        import inspect
+
+        import websockets
+
+        accepted = set(inspect.signature(websockets.connect).parameters)
+        # **kwargs is not a guarantee of acceptance: unknown kwargs fall through
+        # to loop.create_connection(), so check them by name.
+        used = self._connect_kwargs()
+        assert used, "expected connect_service to pass keyword arguments"
+        unknown = used - accepted
+        assert not unknown, f"websockets {websockets.__version__} rejects {sorted(unknown)}"
+
+    @pytest.mark.unit
+    def test_auth_headers_reach_the_server(self):
+        """End-to-end over a real socket: token auth must actually be sent."""
+        import asyncio
+
+        from websockets.asyncio.server import serve
+
+        seen: dict[str, str] = {}
+
+        async def handler(ws):
+            seen["authorization"] = ws.request.headers.get("authorization", "")
+            await ws.close()
+
+        async def run():
+            server = await serve(handler, "127.0.0.1", 0)
+            port = server.sockets[0].getsockname()[1]
+            try:
+                manager = OCPPServiceManager(Mock(ocpp_services=[]))
+                manager.backend_manager = Mock()
+                with patch(
+                    "src.ocpp_proxy.ocpp_service_manager.OCPPServiceFactory.create_service_client"
+                ) as factory:
+                    client = Mock()
+                    client.start = AsyncMock()
+                    factory.return_value = client
+                    await manager.connect_service(
+                        "svc",
+                        {
+                            "id": "svc",
+                            "url": f"ws://127.0.0.1:{port}/ocpp",
+                            "auth_type": "token",
+                            "token": "secret123",
+                            "enabled": True,
+                        },
+                    )
+                    await asyncio.sleep(0.2)
+            finally:
+                server.close()
+                await server.wait_closed()
+            return seen
+
+        result = asyncio.run(run())
+        assert result.get("authorization") == "Bearer secret123", (
+            "Authorization header never reached the peer; connect_service likely "
+            "failed and the broad except logged it instead of raising"
+        )
