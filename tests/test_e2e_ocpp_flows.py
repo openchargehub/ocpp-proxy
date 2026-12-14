@@ -840,6 +840,7 @@ class TestOCPPServiceFlows:
         client.connected = True
         client.authenticated = False
         client.ocpp_version = "1.6"
+        client.forwarding_drops = {}
         client.connection = Mock()
         client.connection.close = AsyncMock()
 

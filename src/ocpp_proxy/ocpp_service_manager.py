@@ -156,39 +156,36 @@ class OCPPServiceManager:
     def broadcast_event_to_services(self, event: dict[str, Any]) -> None:
         """Broadcast charger events to all connected OCPP services."""
         for client in self.services.values():
-            if hasattr(client, "connected") and client.connected:
+            # connected is a property on ChargePointBase now. It used to be an
+            # attribute nothing ever set, so this gate never opened and no
+            # event was ever forwarded.
+            if getattr(client, "connected", False):
                 task = asyncio.create_task(self._send_event_to_service(client, event))
                 # Store reference to prevent task being garbage collected
                 self._background_tasks.add(task)
                 task.add_done_callback(self._background_tasks.discard)
 
     async def _send_event_to_service(self, client: Any, event: dict[str, Any]) -> None:
-        """Send a specific event to an OCPP service."""
+        """Forward one charger event to a single OCPP service.
+
+        The payload is version-specific, so it is built by the charge point
+        implementation rather than here; this manager stays version agnostic.
+        """
         try:
-            event_type = event.get("type")
-
-            # The ChargePoint implementations handle the actual message sending
-            # We just need to forward the events to the service clients
-            if event_type == "status":
-                # Services receive status updates passively
-                pass
-            elif event_type == "meter":
-                # Services receive meter values passively
-                pass
-            elif event_type == "transaction_started" or event_type == "transaction_stopped":
-                # Services receive transaction events passively
-                pass
-            elif event_type == "heartbeat":
-                # Services receive heartbeat events passively
-                pass
-            elif event_type == "boot":
-                # Services receive boot notifications passively
-                pass
-
+            await client.forward_event_to_service(event)
         except Exception:
-            _LOGGER.exception(
-                f"Error sending event to service {getattr(client, 'service_id', 'unknown')}"
-            )
+            # A rejected message means the provider never sees this reading. It is
+            # counted, not just logged, because a charger whose payload shape this
+            # build mishandles would otherwise look perfectly healthy in /status.
+            record = getattr(client, "_record_drop", None)
+            if callable(record):
+                record(
+                    "forward_failed",
+                    "forwarding %s event failed: %s",
+                    event.get("type"),
+                    "see traceback below",
+                )
+            _LOGGER.exception("Error sending event to service %s", client.service_id)
 
     async def stop_all_services(self) -> None:
         """Stop all OCPP service connections."""
@@ -199,9 +196,18 @@ class OCPPServiceManager:
         """Get status of all OCPP services."""
         status = {}
         for service_id, client in self.services.items():
+            drops = getattr(client, "forwarding_drops", None)
+            if not isinstance(drops, dict):
+                # Clients are duck typed across versions and test doubles, so do
+                # not assume the attribute is a real mapping.
+                drops = {}
             status[service_id] = {
                 "connected": getattr(client, "connected", False),
                 "authenticated": getattr(client, "authenticated", False),
                 "version": getattr(client, "ocpp_version", "unknown"),
+                # Non-empty means events were deliberately not forwarded, i.e. a
+                # provider may be missing sessions it would otherwise bill.
+                "dropped_events": dict(drops),
+                "unbilled_risk": sum(drops.values()),
             }
         return status

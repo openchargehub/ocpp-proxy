@@ -154,7 +154,8 @@ The proxy automatically detects OCPP versions through:
 - **`GET /`** - Web interface with endpoint documentation
 - **`GET /sessions`** - Charging sessions as JSON
 - **`GET /sessions.csv`** - Charging sessions as CSV
-- **`GET /status`** - Backend status and current control owner
+- **`GET /status`** - Backend status, current control owner, and per-service
+  `dropped_events` / `unbilled_risk` counters (see Upstream Event Forwarding)
 - **`POST /override`** - Manual control override
 
 ## 🏗️ Architecture
@@ -245,6 +246,29 @@ Homeowner with EV charger wants to:
 - **User Override**: Always possible via Home Assistant interface
 - **Rate Limiting**: Prevents spam requests from backends
 - **Provider Filtering**: Allowlist/blocklist support for security
+
+## 🔁 Upstream Event Forwarding
+
+Charger events are re-published to every configured OCPP service as real OCPP
+messages (Heartbeat, StatusNotification, MeterValues, and session start/stop).
+For OCPP 1.6 the proxy keeps a per-service transaction id map so that
+`MeterValues` and `StopTransaction` carry the id **the service issued**, not the
+one the charger used — the provider should not be able to tell there is a proxy
+in the middle.
+
+**Known, accepted trade-off.** If the proxy cannot map a session to an
+upstream id — most likely because that service reconnected mid-session, and
+there is no automatic reconnect yet — it **drops the event rather than guess**.
+Forwarding an id the service never issued would corrupt that session's billing,
+which is worse than a visible gap. Consequences:
+
+- the dropped event is logged at `ERROR` with a running count, and
+- `/status` reports it per service as `dropped_events` (by reason) and
+  `unbilled_risk` (total).
+
+If `unbilled_risk` is non-zero for a provider, energy was charged that the
+provider has not been told about. Restarting the add-on clears the counters but
+not the unbilled sessions, so treat it as a signal to reconcile manually.
 
 ## 📈 Future Roadmap
 

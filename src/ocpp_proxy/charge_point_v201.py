@@ -10,9 +10,14 @@ from ocpp.v201 import call, call_result, datatypes
 from ocpp.v201.enums import (
     AuthorizationStatusEnumType,
     BootReasonEnumType,
+    ChargingStateEnumType,
     IdTokenEnumType,
+    MeasurandEnumType,
+    ReadingContextEnumType,
     RegistrationStatusEnumType,
     RequestStartStopStatusEnumType,
+    TransactionEventEnumType,
+    TriggerReasonEnumType,
 )
 
 from .charge_point_base import ChargePointBase
@@ -32,9 +37,16 @@ class ChargePointV201(ChargePointBase, OCPPChargePoint):
         manager: Any = None,
         ha_bridge: Any = None,
         event_logger: Any = None,
+        service_id: str | None = None,
     ) -> None:
-        ChargePointBase.__init__(self, cp_id, connection, manager, ha_bridge, event_logger)
+        ChargePointBase.__init__(
+            self, cp_id, connection, manager, ha_bridge, event_logger, service_id
+        )
         OCPPChargePoint.__init__(self, cp_id, connection)
+        # OCPP 2.0.1 requires a per-transaction sequence number. It belongs to
+        # this upstream connection, not to the charger, so it cannot be shared
+        # with the charge point's own numbering.
+        self._service_seq_no: dict[str, int] = {}
 
     @property
     def ocpp_version(self) -> str:
@@ -49,7 +61,7 @@ class ChargePointV201(ChargePointBase, OCPPChargePoint):
         # deadlocks waiting for a response nothing is routing.
         reader = asyncio.create_task(self.serve_as_csms())
         try:
-            await self.call(
+            response = await self.call(
                 call.BootNotification(
                     charging_station=datatypes.ChargingStationType(
                         vendor_name="OCPPProxy", model="EVProxy"
@@ -57,6 +69,7 @@ class ChargePointV201(ChargePointBase, OCPPChargePoint):
                     reason=BootReasonEnumType.power_up,
                 )
             )
+            self.authenticated = response.status == RegistrationStatusEnumType.accepted
             await reader
         finally:
             if not reader.done():
@@ -92,6 +105,125 @@ class ChargePointV201(ChargePointBase, OCPPChargePoint):
             return False
         else:
             return bool(response.status == RequestStartStopStatusEnumType.accepted)
+
+    @staticmethod
+    def _now_iso() -> str:
+        return datetime.datetime.now(datetime.UTC).isoformat()
+
+    @classmethod
+    def _normalise_meter_values(cls, values: list[Any], timestamp: str | None) -> list[Any]:
+        """Ensure each meterValue entry carries the timestamp the schema requires.
+
+        The charger's MeterValues payload is forwarded verbatim, and some charge
+        points omit the per-entry timestamp. Without one the whole message fails
+        schema validation upstream and the reading is lost entirely, so fill it
+        from the event rather than drop it.
+        """
+        fallback = timestamp or cls._now_iso()
+        normalised = []
+        for entry in values:
+            if isinstance(entry, dict) and not entry.get("timestamp"):
+                entry = {**entry, "timestamp": fallback}
+            normalised.append(entry)
+        return normalised
+
+    def _next_seq_no(self, transaction_id: str) -> int:
+        seq = self._service_seq_no.get(transaction_id, 0) + 1
+        self._service_seq_no[transaction_id] = seq
+        return seq
+
+    async def forward_event_to_service(self, event: dict[str, Any]) -> None:
+        """Re-publish a charger event upstream as an OCPP 2.0.1 message.
+
+        No transaction id remapping is needed here, unlike OCPP 1.6: in 2.0.1 the
+        charge point chooses the transactionId and the TransactionEvent response
+        carries no replacement id (only totalCost / chargingPriority /
+        idTokenInfo), so the charger's id is already the correct one upstream.
+        """
+        event_type = event.get("type")
+
+        if event_type == "boot":
+            return
+
+        if event_type == "heartbeat":
+            await self.call(call.Heartbeat())
+        elif event_type == "status":
+            await self.call(
+                call.StatusNotification(
+                    timestamp=event["timestamp"],
+                    connector_status=event["status"],
+                    evse_id=event.get("evse_id") or event["connector_id"],
+                    connector_id=event["connector_id"],
+                )
+            )
+        elif event_type == "meter":
+            await self.call(
+                call.MeterValues(
+                    evse_id=event.get("evse_id") or 1,
+                    meter_value=self._normalise_meter_values(
+                        event["values"], event.get("timestamp")
+                    ),
+                )
+            )
+        elif event_type in ("transaction_started", "transaction_stopped"):
+            tx_id = str(event["transaction_id"])
+            started = event_type == "transaction_started"
+            meter = event["meter_start"] if started else event["meter_stop"]
+            await self.call(
+                call.TransactionEvent(
+                    event_type=(
+                        TransactionEventEnumType.started
+                        if started
+                        else TransactionEventEnumType.ended
+                    ),
+                    timestamp=event["timestamp"],
+                    trigger_reason=(
+                        TriggerReasonEnumType.authorized
+                        if started
+                        else TriggerReasonEnumType.stop_authorized
+                    ),
+                    seq_no=self._next_seq_no(tx_id),
+                    transaction_info=datatypes.TransactionType(
+                        transaction_id=tx_id,
+                        # OCPP 2.0.1 defines EVDisconnected for a finished
+                        # session, but the ocpp package's enum omits it, so idle
+                        # is the closest representable state.
+                        charging_state=(
+                            ChargingStateEnumType.charging
+                            if started
+                            else ChargingStateEnumType.idle
+                        ),
+                    ),
+                    meter_value=[
+                        datatypes.MeterValueType(
+                            timestamp=event["timestamp"],
+                            sampled_value=[
+                                datatypes.SampledValueType(
+                                    value=float(meter),
+                                    measurand=MeasurandEnumType.energy_active_import_register,
+                                    context=ReadingContextEnumType.sample_periodic,
+                                    unit_of_measure=datatypes.UnitOfMeasureType(unit="Wh"),
+                                )
+                            ],
+                        )
+                    ],
+                    id_token=(
+                        datatypes.IdTokenType(id_token=event["id_tag"], type=IdTokenEnumType.local)
+                        if started and event.get("id_tag")
+                        else None
+                    ),
+                    evse=(
+                        datatypes.EVSEType(
+                            id=event["connector_id"],
+                            connector_id=event["connector_id"],
+                        )
+                        if event.get("connector_id")
+                        else None
+                    ),
+                )
+            )
+        else:
+            _LOGGER.debug("Ignoring unknown event type for service: %s", event_type)
 
     @on("BootNotification")
     async def on_boot_notification(
