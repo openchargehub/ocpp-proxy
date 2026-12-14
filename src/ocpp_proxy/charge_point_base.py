@@ -61,8 +61,13 @@ class ChargePointBase(ABC):
         manager: Any = None,
         ha_bridge: Any = None,
         event_logger: Any = None,
+        service_id: str | None = None,
     ) -> None:
         self.cp_id = cp_id
+        # Set when this instance fronts an outbound OCPP service rather than an
+        # inbound charger, so logs and the status API can name the service.
+        self.service_id = service_id or cp_id
+        self.authenticated = False
         self.connection = connection
         self.manager = manager
         self.ha_bridge = ha_bridge
@@ -75,6 +80,35 @@ class ChargePointBase(ABC):
     @abstractmethod
     def ocpp_version(self) -> str:
         """Return the OCPP version this implementation supports."""
+
+    @property
+    def connected(self) -> bool:
+        """Whether the underlying socket is currently open.
+
+        OCPPServiceManager gated event broadcasting on ``client.connected`` and
+        get_service_status() reported it, but nothing ever defined the
+        attribute, so both silently saw every service as disconnected.
+        """
+        connection = self.connection
+        if connection is None:
+            return False
+        # websockets >= 13 exposes an enum; aiohttp (and our adapter, which
+        # proxies unknown attributes to the response) exposes .closed.
+        state = getattr(connection, "state", None)
+        if state is not None:
+            return getattr(state, "name", str(state)) == "OPEN"
+        closed = getattr(connection, "closed", None)
+        if closed is not None:
+            return not closed
+        return True
+
+    @abstractmethod
+    async def forward_event_to_service(self, event: dict[str, Any]) -> None:
+        """Re-publish a charger event to an upstream OCPP service.
+
+        Only meaningful for instances created by OCPPServiceFactory; the
+        version-specific payload shapes live with the version classes.
+        """
 
     @abstractmethod
     async def start(self) -> None:

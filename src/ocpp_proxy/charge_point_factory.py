@@ -199,9 +199,10 @@ class OCPPServiceFactory:
         Returns:
             ChargePointBase instance configured as service client
         """
-        # For service clients, we use the same ChargePoint classes but with different configuration
+        # Service clients reuse the same ChargePoint classes but act as a charge
+        # point towards the upstream CSMS, so they also carry service_id.
         if version == "1.6":
-            return ChargePointV16(service_id, connection, manager)
+            return ChargePointV16(service_id, connection, manager, service_id=service_id)
         if version == "2.0.1":
-            return ChargePointV201(service_id, connection, manager)
+            return ChargePointV201(service_id, connection, manager, service_id=service_id)
         raise ValueError(f"Unsupported OCPP version for service client: {version}")

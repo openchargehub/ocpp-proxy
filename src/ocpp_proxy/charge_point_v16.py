@@ -9,6 +9,8 @@ from ocpp.v16 import ChargePoint as OCPPChargePoint
 from ocpp.v16 import call, call_result, datatypes
 from ocpp.v16.enums import (
     AuthorizationStatus,
+    ChargePointErrorCode,
+    ChargePointStatus,
     RegistrationStatus,
     RemoteStartStopStatus,
 )
@@ -30,8 +32,11 @@ class ChargePointV16(ChargePointBase, OCPPChargePoint):
         manager: Any = None,
         ha_bridge: Any = None,
         event_logger: Any = None,
+        service_id: str | None = None,
     ) -> None:
-        ChargePointBase.__init__(self, cp_id, connection, manager, ha_bridge, event_logger)
+        ChargePointBase.__init__(
+            self, cp_id, connection, manager, ha_bridge, event_logger, service_id
+        )
         OCPPChargePoint.__init__(self, cp_id, connection)
 
     @property
@@ -54,12 +59,13 @@ class ChargePointV16(ChargePointBase, OCPPChargePoint):
         # deadlocks for _response_timeout (30s) and raises TimeoutError.
         reader = asyncio.create_task(self.serve_as_csms())
         try:
-            await self.call(
+            response = await self.call(
                 call.BootNotification(
                     charge_point_vendor="OCPPProxy",
                     charge_point_model="EVProxy",
                 )
             )
+            self.authenticated = response.status == RegistrationStatus.accepted
             await reader
         finally:
             if not reader.done():
@@ -88,6 +94,80 @@ class ChargePointV16(ChargePointBase, OCPPChargePoint):
             return False
         else:
             return bool(response.status == RemoteStartStopStatus.accepted)
+
+    @staticmethod
+    def _as_enum(enum_cls: Any, value: Any) -> Any:
+        """Coerce a charger-supplied string into an OCPP enum, or None.
+
+        Values arrive as raw text from whatever the charger reported and the
+        typed constructors reject anything outside the enumeration. Returning
+        None lets the caller drop just that event: substituting a plausible
+        status such as "available" would report a false state upstream, which is
+        worse than a missing update.
+        """
+        try:
+            return enum_cls(value)
+        except ValueError:
+            return None
+
+    async def forward_event_to_service(self, event: dict[str, Any]) -> None:
+        """Re-publish a charger event upstream as an OCPP 1.6 message."""
+        event_type = event.get("type")
+
+        if event_type == "boot":
+            # start() already booted this connection; replaying the charger's
+            # BootNotification would be a second, unrelated boot.
+            return
+
+        if event_type == "heartbeat":
+            await self.call(call.Heartbeat())
+        elif event_type == "status":
+            _err = self._as_enum(ChargePointErrorCode, event.get("error_code") or "NoError")
+            _status = self._as_enum(ChargePointStatus, event["status"])
+            if _err is None or _status is None:
+                _LOGGER.warning(
+                    "Skipping status forward for %s: value outside OCPP 1.6 enum "
+                    "(status=%r error_code=%r)",
+                    self.service_id,
+                    event["status"],
+                    event.get("error_code"),
+                )
+                return
+            await self.call(
+                call.StatusNotification(
+                    connector_id=event["connector_id"],
+                    error_code=_err,
+                    status=_status,
+                    timestamp=event["timestamp"],
+                )
+            )
+        elif event_type == "meter":
+            await self.call(
+                call.MeterValues(
+                    connector_id=event["connector_id"],
+                    meter_value=event["values"],
+                    transaction_id=event.get("transaction_id"),
+                )
+            )
+        elif event_type == "transaction_started":
+            await self.call(
+                call.StartTransaction(
+                    connector_id=event["connector_id"],
+                    id_tag=event["id_tag"],
+                    meter_start=event["meter_start"],
+                    timestamp=event["timestamp"],
+                )
+            )
+        elif event_type == "transaction_stopped":
+            await self.call(
+                call.StopTransaction(
+                    meter_stop=event["meter_stop"],
+                    timestamp=event["timestamp"],
+                    transaction_id=event["transaction_id"],
+                )
+            )
+        else:
+            _LOGGER.debug("Ignoring unknown event type for service: %s", event_type)
 
     @on("BootNotification")
     async def on_boot_notification(
