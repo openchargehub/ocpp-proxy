@@ -4,7 +4,7 @@ from typing import Any
 
 from ocpp.routing import on
 from ocpp.v16 import ChargePoint as OCPPChargePoint
-from ocpp.v16 import call, call_result
+from ocpp.v16 import call, call_result, datatypes
 from ocpp.v16.enums import (
     AuthorizationStatus,
     RegistrationStatus,
@@ -37,7 +37,9 @@ class ChargePointV16(ChargePointBase, OCPPChargePoint):
         """Return the OCPP version this implementation supports."""
         return "1.6"
 
-    async def start(self) -> None:
+    # The parent declares NoReturn because its loop is unbounded; ours
+    # ends when the peer disconnects.
+    async def start(self) -> None:  # type: ignore[override]
         """Act as a charge point towards an external CSMS.
 
         Used for outbound OCPP service connections. Sends BootNotification and
@@ -74,7 +76,7 @@ class ChargePointV16(ChargePointBase, OCPPChargePoint):
         else:
             return bool(response.status == RemoteStartStopStatus.accepted)
 
-    @on("BootNotification")  # type: ignore[misc]
+    @on("BootNotification")
     async def on_boot_notification(
         self,
         charge_point_vendor: str,
@@ -95,7 +97,7 @@ class ChargePointV16(ChargePointBase, OCPPChargePoint):
             status=RegistrationStatus.accepted,
         )
 
-    @on("Heartbeat")  # type: ignore[misc]
+    @on("Heartbeat")
     async def on_heartbeat(self) -> call_result.Heartbeat:
         """Respond to Heartbeat request and notify subscribers."""
         now = datetime.datetime.now(datetime.UTC).isoformat()
@@ -103,7 +105,7 @@ class ChargePointV16(ChargePointBase, OCPPChargePoint):
         await self._broadcast_event(event)
         return call_result.Heartbeat(current_time=now)
 
-    @on("StatusNotification")  # type: ignore[misc]
+    @on("StatusNotification")
     async def on_status_notification(
         self, connector_id: int, error_code: str, status: str, **kwargs: Any
     ) -> call_result.StatusNotification:
@@ -122,7 +124,7 @@ class ChargePointV16(ChargePointBase, OCPPChargePoint):
             await self._send_notification("Charger Fault", f"Status={status}, Error={error_code}")
         return call_result.StatusNotification()
 
-    @on("MeterValues")  # type: ignore[misc]
+    @on("MeterValues")
     async def on_meter_values(
         self, connector_id: int, meter_value: list[Any], **kwargs: Any
     ) -> call_result.MeterValues:
@@ -135,7 +137,7 @@ class ChargePointV16(ChargePointBase, OCPPChargePoint):
         await self._broadcast_event(event)
         return call_result.MeterValues()
 
-    @on("StartTransaction")  # type: ignore[misc]
+    @on("StartTransaction")
     async def on_start_transaction(
         self,
         connector_id: int,
@@ -162,10 +164,11 @@ class ChargePointV16(ChargePointBase, OCPPChargePoint):
         )
         # Accept start request
         return call_result.StartTransaction(
-            transaction_id=tx_id, id_tag_info={"status": AuthorizationStatus.accepted}
+            transaction_id=tx_id,
+            id_tag_info=datatypes.IdTagInfo(status=AuthorizationStatus.accepted),
         )
 
-    @on("StopTransaction")  # type: ignore[misc]
+    @on("StopTransaction")
     async def on_stop_transaction(
         self,
         transaction_id: int,
@@ -202,4 +205,6 @@ class ChargePointV16(ChargePointBase, OCPPChargePoint):
                 f"Provider={backend_id}, kWh={energy:.2f}, duration={duration:.0f}s",
             )
         # Accept stop request
-        return call_result.StopTransaction(id_tag_info={"status": AuthorizationStatus.accepted})
+        return call_result.StopTransaction(
+            id_tag_info=datatypes.IdTagInfo(status=AuthorizationStatus.accepted)
+        )

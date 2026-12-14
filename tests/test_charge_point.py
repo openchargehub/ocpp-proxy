@@ -6,6 +6,7 @@ from ocpp.v16.enums import AuthorizationStatus, RegistrationStatus, RemoteStartS
 from ocpp.v201 import call as v201_call
 from ocpp.v201.enums import (
     AuthorizationStatusEnumType,
+    BootReasonEnumType,
     RegistrationStatusEnumType,
     RequestStartStopStatusEnumType,
 )
@@ -369,7 +370,7 @@ class TestChargePoint:
 
         # Should return accepted status
         assert result.transaction_id == 1
-        assert result.id_tag_info["status"] == AuthorizationStatus.accepted
+        assert result.id_tag_info.status == AuthorizationStatus.accepted
 
     @pytest.mark.unit
     @pytest.mark.asyncio
@@ -425,7 +426,7 @@ class TestChargePoint:
         assert 1 not in charge_point._sessions
 
         # Should return accepted status
-        assert result.id_tag_info["status"] == AuthorizationStatus.accepted
+        assert result.id_tag_info.status == AuthorizationStatus.accepted
 
     @pytest.mark.unit
     @pytest.mark.asyncio
@@ -442,7 +443,7 @@ class TestChargePoint:
         charge_point.event_logger.log_session.assert_not_called()
 
         # Should still return accepted status
-        assert result.id_tag_info["status"] == AuthorizationStatus.accepted
+        assert result.id_tag_info.status == AuthorizationStatus.accepted
 
     @pytest.mark.unit
     @pytest.mark.asyncio
@@ -458,7 +459,7 @@ class TestChargePoint:
         mock_event_logger.log_session.assert_not_called()
 
         # Should still return accepted status
-        assert result.id_tag_info["status"] == AuthorizationStatus.accepted
+        assert result.id_tag_info.status == AuthorizationStatus.accepted
 
     @pytest.mark.unit
     @pytest.mark.asyncio
@@ -496,7 +497,7 @@ class TestChargePoint:
         )
 
         # Should still return accepted status
-        assert result.id_tag_info["status"] == AuthorizationStatus.accepted
+        assert result.id_tag_info.status == AuthorizationStatus.accepted
 
     @pytest.mark.unit
     @pytest.mark.asyncio
@@ -522,7 +523,7 @@ class TestChargePoint:
         mock_event_logger.log_session.assert_called_once()
 
         # Should return accepted status
-        assert result.id_tag_info["status"] == AuthorizationStatus.accepted
+        assert result.id_tag_info.status == AuthorizationStatus.accepted
 
     @pytest.mark.unit
     @pytest.mark.asyncio
@@ -728,8 +729,9 @@ class TestChargePointV201Handlers:
         cp.call.assert_awaited_once()
         payload = cp.call.call_args[0][0]
         assert isinstance(payload, Call201BootNotification)
-        assert payload.charging_station == {"model": "EVProxy", "vendor_name": "OCPPProxy"}
-        assert payload.reason == "PowerUp"
+        cs = payload.charging_station
+        assert (cs.vendor_name, cs.model) == ("OCPPProxy", "EVProxy")
+        assert payload.reason == BootReasonEnumType.power_up
         cp.serve_as_csms.assert_awaited_once()
 
     @pytest.mark.unit
@@ -765,7 +767,7 @@ class TestChargePointV201Handlers:
             meter_value=[{"sampled_value": [{"value": 1000}]}],
         )
 
-        assert result.id_token_info["status"] == AuthorizationStatusEnumType.accepted
+        assert result.id_token_info.status == AuthorizationStatusEnumType.accepted
         # OCPP 2.0.1 transaction ids are strings, so sessions are keyed by the
         # exact value the charge point reported.
         assert "42" in cp._sessions
@@ -790,7 +792,7 @@ class TestChargePointV201Handlers:
             meter_value=[{"sampled_value": [{"value": 6000}]}],
         )
 
-        assert result.id_token_info["status"] == AuthorizationStatusEnumType.accepted
+        assert result.id_token_info.status == AuthorizationStatusEnumType.accepted
         cp.event_logger.log_session.assert_called_once()
         args = cp.event_logger.log_session.call_args[0]
         assert args[1] == 3600.0  # duration seconds
@@ -808,7 +810,7 @@ class TestChargePointV201Handlers:
             meter_value=[{"sampled_value": [{"value": 6000}]}],
         )
 
-        assert result.id_token_info["status"] == AuthorizationStatusEnumType.accepted
+        assert result.id_token_info.status == AuthorizationStatusEnumType.accepted
         cp.event_logger.log_session.assert_not_called()
 
     @pytest.mark.unit
