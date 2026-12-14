@@ -9,11 +9,18 @@ packages = [{include = "ocpp_proxy", from = "src"}]
 [tool.poetry.dependencies]
 python = ">=3.11,<4.0"
 ocpp = ">=2.0.0"
-aiohttp = ">=3.9.0,<3.14"
-# Capped: aiohttp 3.14 made ClientResponse's stream_writer keyword required, and
-# aioresponses never passes it, which breaks 12 test_ha_bridge tests. Drop the cap
-# when aioresponses supports aiohttp >= 3.14. See .github/dependabot.yml ignore.
+aiohttp = ">=3.14.4"
+# Floor is a security requirement, not a preference: CVE-2026-69244 needs 3.14.3
+# and CVE-2026-128124 needs 3.14.4, and aiohttp is the network-facing runtime
+# dependency of a proxy that accepts charger and provider connections.
+# The previous <3.14 cap existed only because aioresponses could not construct a
+# ClientResponse without stream_writer; that library is gone and the HA bridge is
+# tested against a real server instead.
 websockets = ">=14.0"
+# Transitive of yarl/aiohttp. Floor clears CVE-2026-45409 (medium). Not declared
+# as a runtime dependency, but a security advisory in anything the proxy ships is
+# worth pinning rather than waiting on an upstream release.
+idna = ">=3.15"
 # Floor is 14 because connect() dropped the extra_headers kwarg there; the code
 # passes additional_headers. The lock is on 17.4.
 PyYAML = ">=6.0.0"
@@ -24,10 +31,16 @@ pytest-asyncio = ">=1.5.0"
 pytest-aiohttp = ">=1.0.0"
 pytest-mock = ">=3.12.0"
 pytest-cov = ">=7.1.0"
-aioresponses = ">=0.7.9"
 ruff = ">=0.1.0"
 mypy = ">=1.7.0"
 pre-commit = ">=3.5.0"
+# Transitive floors, raised to clear GitHub security advisories:
+# virtualenv CVE-2026-113718/-113725/-113726/-113732/-102925/-102937 (high),
+# filelock CVE-2026-144334/-112910/-22701 (medium). Both arrive via pre-commit,
+# which only requires virtualenv>=20.10.0, so pinning here is how we control them.
+# Development group only: the add-on image installs --only main.
+virtualenv = ">=21.14.9"
+filelock = ">=4.3.0"
 types-pyyaml = "^6.0.12.20250516"
 
 [tool.poetry.scripts]
