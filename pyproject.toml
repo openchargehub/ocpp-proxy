@@ -132,6 +132,14 @@ ignore = [
     "SIM117",  # nested-with: stacking patches/readers is clearer than one long header
 ]
 
+[tool.ruff.lint.flake8-import-conventions]
+# Ruff 0.17 added datetime -> dt to its default aliases, which flagged 5 modules
+# that use datetime.datetime.now()/fromisoformat() heavily; "dt.datetime.now(dt.UTC)"
+# reads worse than the status quo. Declaring the map explicitly keeps the widely
+# expected scientific aliases while opting out of that one.
+# See lint.flake8-import-conventions.aliases (overrides defaults) vs extend-aliases.
+aliases = { numpy = "np", pandas = "pd", xlsxwriter = "px" }
+
 [tool.ruff.lint.mccabe]
 max-complexity = 10
 
