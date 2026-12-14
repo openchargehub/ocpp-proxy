@@ -910,3 +910,155 @@ class TestServiceEventForwarding201:
             await manager.stop_all_services()
             server.close()
             await server.wait_closed()
+
+
+class TestTransactionIdTransparency:
+    """OCPP 1.6 lets the CSMS pick its own transactionId; we must replay it.
+
+    If StopTransaction carried the charger's id instead of the id this service
+    handed back, the provider would not recognise the session and revenue
+    reconciliation would silently break, which is the whole point of the proxy.
+    """
+
+    @staticmethod
+    async def _upstream(frames, upstream_tx_id):
+        import json
+
+        from websockets.asyncio.server import serve
+
+        async def handler(ws):
+            while True:
+                try:
+                    msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=5))
+                except Exception:
+                    return
+                frames.append(msg)
+                if msg[0] != 2:
+                    continue
+                if msg[2] == "BootNotification":
+                    body = {
+                        "status": "Accepted",
+                        "interval": 10,
+                        "currentTime": "2026-01-01T00:00:00Z",
+                    }
+                elif msg[2] == "StartTransaction":
+                    body = {
+                        "transactionId": upstream_tx_id,
+                        "idTagInfo": {"status": "Accepted"},
+                    }
+                else:
+                    body = {}
+                await ws.send(json.dumps([3, msg[1], body]))
+
+        return await serve(handler, "127.0.0.1", 0)
+
+    @staticmethod
+    async def _wait_for(frames, action, count=1, timeout=5.0):
+        deadline = asyncio.get_running_loop().time() + timeout
+        while asyncio.get_running_loop().time() < deadline:
+            if len([f for f in frames if f[0] == 2 and f[2] == action]) >= count:
+                return
+            await asyncio.sleep(0.05)
+        raise AssertionError(
+            f"timed out waiting for {action}; saw {[f[2] for f in frames if f[0] == 2]}"
+        )
+
+    @pytest.mark.integration
+    @pytest.mark.asyncio
+    async def test_stop_uses_upstream_id_not_charger_id(self):
+        import json
+
+        frames = []
+        server = await self._upstream(frames, upstream_tx_id=777)
+        port = server.sockets[0].getsockname()[1]
+        manager = OCPPServiceManager(Mock(ocpp_services=[]), backend_manager=None)
+        try:
+            await TestServiceEventForwarding._connect(manager, port)
+            client = manager.services["upstream"]
+
+            # charger says its transaction is 12; the service says 777
+            manager.broadcast_event_to_services(
+                {
+                    "type": "transaction_started",
+                    "transaction_id": 12,
+                    "connector_id": 1,
+                    "id_tag": "RFID123",
+                    "meter_start": 1000,
+                    "timestamp": "2026-01-01T12:00:00Z",
+                }
+            )
+            await self._wait_for(frames, "StartTransaction")
+            assert client._upstream_tx_ids == {12: 777}
+
+            # meter values must be attributed to the upstream session
+            manager.broadcast_event_to_services(
+                {
+                    "type": "meter",
+                    "connector_id": 1,
+                    "transaction_id": 12,
+                    "values": [
+                        {
+                            "timestamp": "2026-01-01T12:05:00Z",
+                            "sampledValue": [
+                                {
+                                    "measurand": "Energy.Active.Import.Register",
+                                    "value": 3000,
+                                    "unit": "Wh",
+                                }
+                            ],
+                        }
+                    ],
+                }
+            )
+            await self._wait_for(frames, "MeterValues")
+
+            manager.broadcast_event_to_services(
+                {
+                    "type": "transaction_stopped",
+                    "transaction_id": 12,
+                    "meter_stop": 6000,
+                    "timestamp": "2026-01-01T13:00:00Z",
+                }
+            )
+            await self._wait_for(frames, "StopTransaction")
+
+            by_action = {f[2]: f[3] for f in frames if f[0] == 2}
+            assert by_action["MeterValues"]["transactionId"] == 777, by_action["MeterValues"]
+            assert by_action["StopTransaction"]["transactionId"] == 777, by_action[
+                "StopTransaction"
+            ]
+            # the charger's id must never appear on the wire
+            wire = json.dumps([f[3] for f in frames if f[0] == 2])
+            assert '"transactionId": 12' not in wire
+            # entry released, so a long lived connection cannot leak
+            assert client._upstream_tx_ids == {}
+        finally:
+            await manager.stop_all_services()
+            server.close()
+            await server.wait_closed()
+
+    @pytest.mark.integration
+    @pytest.mark.asyncio
+    async def test_stop_without_a_mapped_id_is_skipped(self):
+        """Never send an id the service never issued."""
+        frames = []
+        server = await self._upstream(frames, upstream_tx_id=999)
+        port = server.sockets[0].getsockname()[1]
+        manager = OCPPServiceManager(Mock(ocpp_services=[]), backend_manager=None)
+        try:
+            await TestServiceEventForwarding._connect(manager, port)
+            manager.broadcast_event_to_services(
+                {
+                    "type": "transaction_stopped",
+                    "transaction_id": 42,
+                    "meter_stop": 6000,
+                    "timestamp": "2026-01-01T13:00:00Z",
+                }
+            )
+            await asyncio.sleep(0.5)
+            actions = [f[2] for f in frames if f[0] == 2]
+            assert "StopTransaction" not in actions, actions
+        finally:
+            await manager.stop_all_services()
+            server.close()
+            await server.wait_closed()

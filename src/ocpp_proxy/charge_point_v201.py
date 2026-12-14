@@ -133,7 +133,13 @@ class ChargePointV201(ChargePointBase, OCPPChargePoint):
         return seq
 
     async def forward_event_to_service(self, event: dict[str, Any]) -> None:
-        """Re-publish a charger event upstream as an OCPP 2.0.1 message."""
+        """Re-publish a charger event upstream as an OCPP 2.0.1 message.
+
+        No transaction id remapping is needed here, unlike OCPP 1.6: in 2.0.1 the
+        charge point chooses the transactionId and the TransactionEvent response
+        carries no replacement id (only totalCost / chargingPriority /
+        idTokenInfo), so the charger's id is already the correct one upstream.
+        """
         event_type = event.get("type")
 
         if event_type == "boot":

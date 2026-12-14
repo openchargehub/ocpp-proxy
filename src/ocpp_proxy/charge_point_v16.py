@@ -38,6 +38,10 @@ class ChargePointV16(ChargePointBase, OCPPChargePoint):
             self, cp_id, connection, manager, ha_bridge, event_logger, service_id
         )
         OCPPChargePoint.__init__(self, cp_id, connection)
+        # OCPP 1.6 StartTransaction returns the CSMS's own transaction id, which
+        # differs from the one the charger gave us. To stay invisible upstream we
+        # must replay that id on MeterValues and StopTransaction.
+        self._upstream_tx_ids: dict[int, int] = {}
 
     @property
     def ocpp_version(self) -> str:
@@ -110,6 +114,107 @@ class ChargePointV16(ChargePointBase, OCPPChargePoint):
         except ValueError:
             return None
 
+    @staticmethod
+    def _normalise_meter_values(values: list[Any]) -> list[Any]:
+        """Coerce sampledValue.value to a string, as the OCPP 1.6 schema demands.
+
+        SampledValue.value is typed xs:string in 1.6, but plenty of charge points
+        emit a JSON number. Forwarding verbatim makes the whole MeterValues
+        message fail validation upstream, so every reading from that charger is
+        silently lost.
+        """
+        normalised = []
+        for meter_value in values:
+            if not isinstance(meter_value, dict):
+                normalised.append(meter_value)
+                continue
+            sampled = meter_value.get("sampledValue")
+            if not isinstance(sampled, list):
+                normalised.append(meter_value)
+                continue
+            fixed_samples = []
+            for sample in sampled:
+                if isinstance(sample, dict) and "value" in sample:
+                    value = sample["value"]
+                    if not isinstance(value, str):
+                        sample = {**sample, "value": str(value)}
+                fixed_samples.append(sample)
+            normalised.append({**meter_value, "sampledValue": fixed_samples})
+        return normalised
+
+    async def _forward_meter_values(self, event: dict[str, Any]) -> None:
+        charger_tx = event.get("transaction_id")
+        transaction_id = None
+        if charger_tx is not None:
+            transaction_id = self._upstream_tx_ids.get(int(charger_tx))
+            if transaction_id is None:
+                # Omit rather than guess: transaction_id is optional on
+                # MeterValues, whereas an id the CSMS never issued would be a
+                # hard error or would silently attribute energy to another
+                # session.
+                _LOGGER.debug(
+                    "MeterValues for charger transaction %s has no upstream id yet "
+                    "for %s; forwarding without transaction_id",
+                    charger_tx,
+                    self.service_id,
+                )
+        await self.call(
+            call.MeterValues(
+                connector_id=event["connector_id"],
+                meter_value=self._normalise_meter_values(event["values"]),
+                transaction_id=transaction_id,
+            )
+        )
+
+    async def _forward_transaction_started(self, event: dict[str, Any]) -> None:
+        response = await self.call(
+            call.StartTransaction(
+                connector_id=event["connector_id"],
+                id_tag=event["id_tag"],
+                meter_start=event["meter_start"],
+                timestamp=event["timestamp"],
+            )
+        )
+        upstream_tx = getattr(response, "transaction_id", None)
+        if upstream_tx is None:
+            # Without an upstream id the matching StopTransaction cannot be
+            # forwarded correctly later, so make the gap visible now.
+            _LOGGER.warning(
+                "Upstream %s returned no transactionId for charger transaction %s; "
+                "the matching StopTransaction will be skipped",
+                self.service_id,
+                event["transaction_id"],
+            )
+            return
+        self._upstream_tx_ids[int(event["transaction_id"])] = int(upstream_tx)
+        _LOGGER.debug(
+            "Mapped charger transaction %s to upstream %s for %s",
+            event["transaction_id"],
+            upstream_tx,
+            self.service_id,
+        )
+
+    async def _forward_transaction_stopped(self, event: dict[str, Any]) -> None:
+        charger_tx = int(event["transaction_id"])
+        # pop: a long lived connection must not accumulate finished sessions
+        upstream_tx = self._upstream_tx_ids.pop(charger_tx, None)
+        if upstream_tx is None:
+            _LOGGER.warning(
+                "Skipping StopTransaction for charger transaction %s on %s: no "
+                "upstream transaction id was recorded, and sending an id the "
+                "service never issued would corrupt reconciliation",
+                charger_tx,
+                self.service_id,
+            )
+            return
+        await self.call(
+            call.StopTransaction(
+                meter_stop=event["meter_stop"],
+                timestamp=event["timestamp"],
+                transaction_id=upstream_tx,
+            )
+        )
+
     async def forward_event_to_service(self, event: dict[str, Any]) -> None:
         """Re-publish a charger event upstream as an OCPP 1.6 message."""
         event_type = event.get("type")
@@ -142,30 +247,11 @@ class ChargePointV16(ChargePointBase, OCPPChargePoint):
                 )
             )
         elif event_type == "meter":
-            await self.call(
-                call.MeterValues(
-                    connector_id=event["connector_id"],
-                    meter_value=event["values"],
-                    transaction_id=event.get("transaction_id"),
-                )
-            )
+            await self._forward_meter_values(event)
         elif event_type == "transaction_started":
-            await self.call(
-                call.StartTransaction(
-                    connector_id=event["connector_id"],
-                    id_tag=event["id_tag"],
-                    meter_start=event["meter_start"],
-                    timestamp=event["timestamp"],
-                )
-            )
+            await self._forward_transaction_started(event)
         elif event_type == "transaction_stopped":
-            await self.call(
-                call.StopTransaction(
-                    meter_stop=event["meter_stop"],
-                    timestamp=event["timestamp"],
-                    transaction_id=event["transaction_id"],
-                )
-            )
+            await self._forward_transaction_stopped(event)
         else:
             _LOGGER.debug("Ignoring unknown event type for service: %s", event_type)
 
