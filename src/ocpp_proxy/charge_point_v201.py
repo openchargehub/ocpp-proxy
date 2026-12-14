@@ -7,6 +7,7 @@ from ocpp.v201 import ChargePoint as OCPPChargePoint
 from ocpp.v201 import call, call_result, datatypes
 from ocpp.v201.enums import (
     AuthorizationStatusEnumType,
+    BootReasonEnumType,
     IdTokenEnumType,
     RegistrationStatusEnumType,
     RequestStartStopStatusEnumType,
@@ -38,12 +39,16 @@ class ChargePointV201(ChargePointBase, OCPPChargePoint):
         """Return the OCPP version this implementation supports."""
         return "2.0.1"
 
-    async def start(self) -> None:
+    # The parent declares NoReturn because its loop is unbounded; ours
+    # ends when the peer disconnects.
+    async def start(self) -> None:  # type: ignore[override]
         """Act as a charge point towards an external CSMS (outbound services)."""
         await self.call(
             call.BootNotification(
-                charging_station={"model": "EVProxy", "vendor_name": "OCPPProxy"},
-                reason="PowerUp",
+                charging_station=datatypes.ChargingStationType(
+                    vendor_name="OCPPProxy", model="EVProxy"
+                ),
+                reason=BootReasonEnumType.power_up,
             )
         )
         await self.serve_as_csms()
@@ -77,7 +82,7 @@ class ChargePointV201(ChargePointBase, OCPPChargePoint):
         else:
             return bool(response.status == RequestStartStopStatusEnumType.accepted)
 
-    @on("BootNotification")  # type: ignore[misc]
+    @on("BootNotification")
     async def on_boot_notification(
         self, charging_station: dict[str, Any], reason: str, **kwargs: Any
     ) -> call_result.BootNotification:
@@ -96,7 +101,7 @@ class ChargePointV201(ChargePointBase, OCPPChargePoint):
             status=RegistrationStatusEnumType.accepted,
         )
 
-    @on("Heartbeat")  # type: ignore[misc]
+    @on("Heartbeat")
     async def on_heartbeat(self, **kwargs: Any) -> call_result.Heartbeat:
         """Respond to Heartbeat request and notify subscribers."""
         now = datetime.datetime.now(datetime.UTC).isoformat()
@@ -104,7 +109,7 @@ class ChargePointV201(ChargePointBase, OCPPChargePoint):
         await self._broadcast_event(event)
         return call_result.Heartbeat(current_time=now)
 
-    @on("StatusNotification")  # type: ignore[misc]
+    @on("StatusNotification")
     async def on_status_notification(
         self,
         timestamp: str,
@@ -132,7 +137,7 @@ class ChargePointV201(ChargePointBase, OCPPChargePoint):
             )
         return call_result.StatusNotification()
 
-    @on("MeterValues")  # type: ignore[misc]
+    @on("MeterValues")
     async def on_meter_values(
         self, evse_id: int, meter_value: list[Any], **kwargs: Any
     ) -> call_result.MeterValues:
@@ -145,7 +150,7 @@ class ChargePointV201(ChargePointBase, OCPPChargePoint):
         await self._broadcast_event(event)
         return call_result.MeterValues()
 
-    @on("TransactionEvent")  # type: ignore[misc]
+    @on("TransactionEvent")
     async def on_transaction_event(
         self,
         event_type: str,
@@ -184,7 +189,7 @@ class ChargePointV201(ChargePointBase, OCPPChargePoint):
 
             # Accept start request
             return call_result.TransactionEvent(
-                id_token_info={"status": AuthorizationStatusEnumType.accepted}
+                id_token_info=datatypes.IdTokenInfoType(status=AuthorizationStatusEnumType.accepted)
             )
 
         if event_type == "Ended":
@@ -227,7 +232,7 @@ class ChargePointV201(ChargePointBase, OCPPChargePoint):
 
             # Accept stop request
             return call_result.TransactionEvent(
-                id_token_info={"status": AuthorizationStatusEnumType.accepted}
+                id_token_info=datatypes.IdTokenInfoType(status=AuthorizationStatusEnumType.accepted)
             )
 
         # For other event types (Updated, etc.), just acknowledge
