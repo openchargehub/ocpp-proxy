@@ -152,11 +152,11 @@ class ChargePointV16(ChargePointBase, OCPPChargePoint):
                 # MeterValues, whereas an id the CSMS never issued would be a
                 # hard error or would silently attribute energy to another
                 # session.
-                _LOGGER.debug(
-                    "MeterValues for charger transaction %s has no upstream id yet "
-                    "for %s; forwarding without transaction_id",
+                self._record_drop(
+                    "meter_without_upstream_id",
+                    "MeterValues for charger transaction %s has no upstream id; "
+                    "forwarded without transaction_id",
                     charger_tx,
-                    self.service_id,
                 )
         await self.call(
             call.MeterValues(
@@ -179,10 +179,10 @@ class ChargePointV16(ChargePointBase, OCPPChargePoint):
         if upstream_tx is None:
             # Without an upstream id the matching StopTransaction cannot be
             # forwarded correctly later, so make the gap visible now.
-            _LOGGER.warning(
-                "Upstream %s returned no transactionId for charger transaction %s; "
-                "the matching StopTransaction will be skipped",
-                self.service_id,
+            self._record_drop(
+                "start_returned_no_id",
+                "upstream returned no transactionId for charger transaction %s; the "
+                "matching StopTransaction will be dropped",
                 event["transaction_id"],
             )
             return
@@ -199,12 +199,12 @@ class ChargePointV16(ChargePointBase, OCPPChargePoint):
         # pop: a long lived connection must not accumulate finished sessions
         upstream_tx = self._upstream_tx_ids.pop(charger_tx, None)
         if upstream_tx is None:
-            _LOGGER.warning(
-                "Skipping StopTransaction for charger transaction %s on %s: no "
-                "upstream transaction id was recorded, and sending an id the "
-                "service never issued would corrupt reconciliation",
+            self._record_drop(
+                "stop_without_upstream_id",
+                "StopTransaction for charger transaction %s has no upstream id "
+                "(the service likely reconnected mid-session); this session is not "
+                "reported upstream",
                 charger_tx,
-                self.service_id,
             )
             return
         await self.call(

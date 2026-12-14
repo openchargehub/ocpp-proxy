@@ -174,6 +174,17 @@ class OCPPServiceManager:
         try:
             await client.forward_event_to_service(event)
         except Exception:
+            # A rejected message means the provider never sees this reading. It is
+            # counted, not just logged, because a charger whose payload shape this
+            # build mishandles would otherwise look perfectly healthy in /status.
+            record = getattr(client, "_record_drop", None)
+            if callable(record):
+                record(
+                    "forward_failed",
+                    "forwarding %s event failed: %s",
+                    event.get("type"),
+                    "see traceback below",
+                )
             _LOGGER.exception("Error sending event to service %s", client.service_id)
 
     async def stop_all_services(self) -> None:
@@ -185,9 +196,18 @@ class OCPPServiceManager:
         """Get status of all OCPP services."""
         status = {}
         for service_id, client in self.services.items():
+            drops = getattr(client, "forwarding_drops", None)
+            if not isinstance(drops, dict):
+                # Clients are duck typed across versions and test doubles, so do
+                # not assume the attribute is a real mapping.
+                drops = {}
             status[service_id] = {
                 "connected": getattr(client, "connected", False),
                 "authenticated": getattr(client, "authenticated", False),
                 "version": getattr(client, "ocpp_version", "unknown"),
+                # Non-empty means events were deliberately not forwarded, i.e. a
+                # provider may be missing sessions it would otherwise bill.
+                "dropped_events": dict(drops),
+                "unbilled_risk": sum(drops.values()),
             }
         return status

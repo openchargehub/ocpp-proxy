@@ -68,6 +68,11 @@ class ChargePointBase(ABC):
         # inbound charger, so logs and the status API can name the service.
         self.service_id = service_id or cp_id
         self.authenticated = False
+        # Events we deliberately did not forward, by reason. Dropping an event is
+        # the safe choice, but it means energy a provider never gets billed for,
+        # so it has to be countable rather than only logged once at warning
+        # level. See OCPPServiceManager.get_service_status().
+        self.forwarding_drops: dict[str, int] = {}
         self.connection = connection
         self.manager = manager
         self.ha_bridge = ha_bridge
@@ -80,6 +85,24 @@ class ChargePointBase(ABC):
     @abstractmethod
     def ocpp_version(self) -> str:
         """Return the OCPP version this implementation supports."""
+
+    def _record_drop(self, reason: str, detail: str, *args: Any) -> None:
+        """Count and report an event we chose not to forward upstream.
+
+        Deliberately logs at ERROR level with a running count: the alternative,
+        sending an id the service never issued, would corrupt billing for that
+        session, so the gap is the correct behaviour. The count is what makes it
+        visible that the gap is actually happening.
+        """
+        total = self.forwarding_drops.get(reason, 0) + 1
+        self.forwarding_drops[reason] = total
+        _LOGGER.error(
+            "Unbilled-risk drop for service %s: %s (running count %d; %s)",
+            self.service_id,
+            detail % args if args else detail,
+            total,
+            reason,
+        )
 
     @property
     def connected(self) -> bool:

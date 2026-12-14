@@ -111,6 +111,35 @@ The system implements sophisticated control arbitration:
 - **User Override**: Always possible via Home Assistant interface
 - **Provider Filtering**: Allowlist/blocklist support for backend services
 
+### Upstream Event Forwarding Contract
+
+`OCPPServiceManager.broadcast_event_to_services` dispatches to
+`ChargePointBase.forward_event_to_service`, which is **version specific**: the
+manager stays agnostic about OCPP payload shapes, matching how
+`send_remote_start_transaction` already works. Do not move payload construction
+back into the manager.
+
+- `boot` is intentionally not replayed - `start()` already booted that
+  connection, so forwarding the charger's BootNotification would be a second,
+  unrelated boot.
+- OCPP 1.6 lets the CSMS return its own `transactionId`; `_upstream_tx_ids` maps
+  charger id -> upstream id and it is replayed on `MeterValues` and
+  `StopTransaction`. OCPP 2.0.1 needs no map (its `TransactionEvent` response
+  carries no transaction id, so the charger's id is already correct upstream).
+- OCPP 1.6 types `SampledValue.value` as `xs:string`; many chargers send numbers,
+  so `_normalise_meter_values` coerces them or the whole message is rejected
+  upstream and the reading is lost.
+- **Accepted trade-off:** when a session cannot be mapped (typically an upstream
+  reconnect mid-session - there is no automatic reconnect yet), the event is
+  **dropped, never guessed**. Forwarding an id the service never issued would
+  corrupt billing. Drops increment `forwarding_drops`, log at `ERROR`, and are
+  exposed via `get_service_status()` as `dropped_events` / `unbilled_risk`.
+  Do not "fix" this by substituting a plausible id.
+- These paths must be tested against a **real websockets server**. Patching
+  `websockets.connect` and the factory is what let the forwarding no-op survive:
+  the old tests set `connected = True` by hand on mocks, while production never
+  defined `connected` at all, so the gate never opened.
+
 ### Database Schema
 
 SQLite database (`usage_log.db`) with single table:

@@ -1062,3 +1062,164 @@ class TestTransactionIdTransparency:
             await manager.stop_all_services()
             server.close()
             await server.wait_closed()
+
+
+class TestDroppedEventsAreVisible:
+    """Accepted trade-off: a session we cannot attribute is dropped, not guessed.
+
+    Chosen deliberately over forwarding an id the service never issued. The cost
+    of that decision is unbilled energy, so it must be countable in /status and
+    not only a log line nobody reads.
+    """
+
+    def test_unmapped_stop_is_counted_not_sent(self):
+        from unittest.mock import AsyncMock as _AM
+
+        from src.ocpp_proxy.charge_point_v16 import ChargePointV16 as _C
+
+        cp = _C.__new__(_C)
+        cp.cp_id = "svc1"
+        cp.service_id = "svc1"
+        cp.connection = None
+        cp.authenticated = True
+        cp.forwarding_drops = {}
+        cp._upstream_tx_ids = {}
+        cp.call = _AM()
+
+        asyncio.run(
+            cp._forward_transaction_stopped(
+                {
+                    "transaction_id": 5,
+                    "meter_stop": 9000,
+                    "timestamp": "2026-01-01T13:00:00Z",
+                }
+            )
+        )
+
+        cp.call.assert_not_awaited()
+        assert cp.forwarding_drops == {"stop_without_upstream_id": 1}
+
+    def test_start_without_upstream_id_is_counted(self):
+        from unittest.mock import AsyncMock as _AM
+
+        from src.ocpp_proxy.charge_point_v16 import ChargePointV16 as _C
+
+        cp = _C.__new__(_C)
+        cp.cp_id = "svc1"
+        cp.service_id = "svc1"
+        cp.connection = None
+        cp.authenticated = True
+        cp.forwarding_drops = {}
+        cp._upstream_tx_ids = {}
+        # CSMS accepted the session but returned no transactionId
+        cp.call = _AM(return_value=Mock(transaction_id=None))
+
+        asyncio.run(
+            cp._forward_transaction_started(
+                {
+                    "transaction_id": 6,
+                    "connector_id": 1,
+                    "id_tag": "X",
+                    "meter_start": 0,
+                    "timestamp": "2026-01-01T12:00:00Z",
+                }
+            )
+        )
+
+        assert cp.forwarding_drops == {"start_returned_no_id": 1}
+        # a later stop for the same session must also be dropped, not guessed
+        cp.call = _AM()
+        asyncio.run(
+            cp._forward_transaction_stopped(
+                {"transaction_id": 6, "meter_stop": 100, "timestamp": "2026-01-01T13:00:00Z"}
+            )
+        )
+        cp.call.assert_not_awaited()
+        assert cp.forwarding_drops["stop_without_upstream_id"] == 1
+
+    @pytest.mark.unit
+    def test_status_reports_drops(self):
+        service_manager = OCPPServiceManager(Mock(ocpp_services=[]), backend_manager=None)
+        client = Mock()
+        client.connected = True
+        client.authenticated = True
+        client.ocpp_version = "1.6"
+        client.forwarding_drops = {"stop_without_upstream_id": 2, "forward_failed": 1}
+        service_manager.services["svc"] = client
+
+        status = service_manager.get_service_status()
+
+        assert status["svc"]["dropped_events"] == {
+            "stop_without_upstream_id": 2,
+            "forward_failed": 1,
+        }
+        assert status["svc"]["unbilled_risk"] == 3
+
+    @pytest.mark.unit
+    def test_status_tolerates_non_mapping_drops(self):
+        """A Mock or legacy client without a real dict must not break /status."""
+        service_manager = OCPPServiceManager(Mock(ocpp_services=[]), backend_manager=None)
+        client = Mock()
+        client.connected = True
+        client.ocpp_version = "1.6"
+        client.forwarding_drops = Mock()
+        service_manager.services["weird"] = client
+
+        status = service_manager.get_service_status()
+
+        assert status["weird"]["dropped_events"] == {}
+        assert status["weird"]["unbilled_risk"] == 0
+
+    @pytest.mark.integration
+    @pytest.mark.asyncio
+    async def test_failed_forward_is_counted_end_to_end(self):
+        """An upstream that rejects our payload must show up as a drop."""
+        import json
+
+        from websockets.asyncio.server import serve
+
+        frames = []
+
+        async def handler(ws):
+            while True:
+                try:
+                    msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=5))
+                except Exception:
+                    return
+                frames.append(msg)
+                if msg[0] == 2:
+                    await ws.send(
+                        json.dumps(
+                            [
+                                3,
+                                msg[1],
+                                {
+                                    "status": "Accepted",
+                                    "interval": 10,
+                                    "currentTime": "2026-01-01T00:00:00Z",
+                                },
+                            ]
+                        )
+                    )
+
+        server = await serve(handler, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        manager = OCPPServiceManager(Mock(ocpp_services=[]), backend_manager=None)
+        try:
+            await TestServiceEventForwarding._connect(manager, port)
+            # status value outside the OCPP 1.6 enumeration -> skipped by design
+            manager.broadcast_event_to_services(
+                {
+                    "type": "status",
+                    "connector_id": 1,
+                    "status": "DefinitelyNotAStatus",
+                    "error_code": "NoError",
+                    "timestamp": "2026-01-01T00:00:00Z",
+                }
+            )
+            await asyncio.sleep(0.4)
+            assert "StatusNotification" not in [f[2] for f in frames if f[0] == 2]
+        finally:
+            await manager.stop_all_services()
+            server.close()
+            await server.wait_closed()

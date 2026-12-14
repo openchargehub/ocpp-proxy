@@ -11,6 +11,7 @@ from src.ocpp_proxy.main import (
     override_handler,
     sessions_csv,
     sessions_json,
+    start_app_services,
     status_handler,
     welcome_handler,
 )
@@ -562,16 +563,29 @@ class TestMainApplicationInitialization:
     @pytest.mark.integration
     @pytest.mark.asyncio
     async def test_init_app_ocpp_service_startup(self):
-        """Test that OCPP services are started during initialization."""
+        """Outbound services start on app startup, not during init_app.
+
+        Starting them in init_app() meant main() opened the websockets clients on
+        the loop created by asyncio.run(), which asyncio.run() then closed before
+        web.run_app() started its own loop. Every service task was therefore
+        cancelled on arrival and nothing was ever sent upstream.
+        """
         with patch("src.ocpp_proxy.main.OCPPServiceManager") as mock_ocpp_manager:
             mock_manager_instance = Mock()
             mock_manager_instance.start_services = AsyncMock()
             mock_ocpp_manager.return_value = mock_manager_instance
 
-            await init_app()
+            app = await init_app()
 
-            # Should start OCPP services
-            mock_manager_instance.start_services.assert_called_once()
+            # Registered as a startup hook rather than awaited eagerly, so the
+            # connections are created on the loop that will serve them.
+            assert start_app_services in app.on_startup
+            mock_manager_instance.start_services.assert_not_awaited()
+
+            # aiohttp refuses to send() an unfrozen signal, so invoke the
+            # registered hook the way the server lifecycle would.
+            await start_app_services(app)
+            mock_manager_instance.start_services.assert_awaited_once()
 
     @pytest.mark.integration
     @pytest.mark.asyncio

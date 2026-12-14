@@ -248,8 +248,9 @@ async def init_app() -> web.Application:
     # Set app reference for backend manager
     app["backend_manager"].set_app_reference(app)
 
-    # Start OCPP service connections
-    await ocpp_service_manager.start_services()
+    # OCPP service connections must be opened inside the loop that will serve
+    # requests. See start_app_services().
+    app.on_startup.append(start_app_services)
 
     app.add_routes(
         [
@@ -267,6 +268,20 @@ async def init_app() -> web.Application:
         ]
     )
     return app
+
+
+async def start_app_services(app: web.Application) -> None:
+    """Open outbound OCPP service connections in the serving event loop.
+
+    This used to run inside init_app(), which main() invoked via asyncio.run(),
+    so the connections and their client.start() tasks were created on a loop that
+    asyncio.run() then closed, before web.run_app() started a fresh one. Every
+    outbound service was therefore dead on arrival: no BootNotification was ever
+    sent, and later calls failed with "got Future attached to a different loop".
+    aiohttp runs on_startup callbacks inside the loop it serves from, which is
+    where these long lived tasks belong.
+    """
+    await app["ocpp_service_manager"].start_services()
 
 
 async def cleanup_app(app: web.Application) -> None:
