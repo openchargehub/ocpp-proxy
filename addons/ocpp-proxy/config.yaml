@@ -1,5 +1,5 @@
 name: OCPP Proxy
-version: 0.2.0
+version: 0.3.0
 slug: ocpp-proxy
 description: OCPP 1.6 / 2.0.1 proxy for secure EV charger sharing
 url: https://github.com/openchargehub/ocpp-proxy
